@@ -942,6 +942,155 @@ public class RefDataCompareCommandTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_RealComparer_OrganizationIdInIncludeFields_DefaultExcludeSystemFields_Reported()
+    {
+        // Naming organizationid in includeFields opts it back in even with the default system-field list on
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "OrganizationId" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(
+            config,
+            "organizationid",
+            new EntityReference("organization", Guid.NewGuid()),
+            new EntityReference("organization", Guid.NewGuid()));
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal("organizationid", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_OrganizationIdIncludedButGloballyExcluded_NoDifference()
+    {
+        var config = new RefDataCompareConfig
+        {
+            GlobalExcludeFields = new List<string> { "ORGANIZATIONID" },
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "organizationid" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(
+            config,
+            "organizationid",
+            new EntityReference("organization", Guid.NewGuid()),
+            new EntityReference("organization", Guid.NewGuid()));
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_OrganizationIdInTableExcludeFields_NoDifference()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", ExcludeFields = new List<string> { "organizationid" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(
+            config,
+            "organizationid",
+            new EntityReference("organization", Guid.NewGuid()),
+            new EntityReference("organization", Guid.NewGuid()));
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_OrganizationIdSameInBothEnvironments_ExcludeSystemFieldsFalse_NoDifference()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+        var orgId = Guid.NewGuid();
+
+        var tableResult = await RunWithRealComparerAsync(
+            config,
+            "organizationid",
+            new EntityReference("organization", orgId),
+            new EntityReference("organization", orgId));
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_OrganizationIdIncludedOnOneTable_OtherTableStillExcludesIt()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_first", IncludeFields = new List<string> { "rob_name", "organizationid" } },
+                new() { LogicalName = "rob_second" }
+            }
+        };
+
+        var excludeByTable = await RunAndCaptureExcludeFieldsByTableAsync(config);
+
+        Assert.DoesNotContain("organizationid", excludeByTable["rob_first"]);
+        Assert.Contains("ownerid", excludeByTable["rob_first"]);
+        Assert.Contains("organizationid", excludeByTable["rob_second"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_ComparerAddsToExcludeSet_DoesNotLeakIntoNextTable(bool excludeSystemFields)
+    {
+        // BuildSystemFieldSet now hands back a shared immutable set (SystemFields.Default or
+        // FrozenSet.Empty); each table must still get its own mutable copy
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = excludeSystemFields,
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_first" },
+                new() { LogicalName = "rob_second" },
+                new() { LogicalName = "rob_third", IncludeFields = new List<string> { "ownerid" } }
+            }
+        };
+        SetupConfigFile("config.json", config);
+        _mockSourceClient.Setup(c => c.RetrieveRecords(It.IsAny<string>(), It.IsAny<string?>())).Returns(new EntityCollection());
+        _mockTargetClient.Setup(c => c.RetrieveRecords(It.IsAny<string>(), It.IsAny<string?>())).Returns(new EntityCollection());
+
+        var snapshots = new Dictionary<string, HashSet<string>>();
+        _mockComparer.Setup(c => c.CompareRecords(
+                It.IsAny<string>(), It.IsAny<EntityCollection>(), It.IsAny<EntityCollection>(),
+                It.IsAny<HashSet<string>>(), It.IsAny<ISet<string>?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Callback<string, EntityCollection, EntityCollection, HashSet<string>, ISet<string>?, string?, string?>(
+                (table, _, _, exclude, _, _, _) =>
+                {
+                    snapshots[table] = new HashSet<string>(exclude, StringComparer.OrdinalIgnoreCase);
+                    exclude.Add("rob_leaked");
+                    exclude.Remove("organizationid");
+                })
+            .Returns(new TableComparisonResult());
+
+        var exitCode = await _command.ExecuteAsync("config.json", "report.xlsx");
+
+        Assert.Equal(0, exitCode);
+        Assert.DoesNotContain("rob_leaked", snapshots["rob_second"]);
+        Assert.DoesNotContain("rob_leaked", snapshots["rob_third"]);
+        Assert.Equal(excludeSystemFields, snapshots["rob_second"].Contains("organizationid"));
+        Assert.Equal(excludeSystemFields, snapshots["rob_third"].Contains("organizationid"));
+        Assert.DoesNotContain("ownerid", snapshots["rob_third"]);
+        Assert.Contains("organizationid", SystemFields.Default);
+        Assert.Equal(16, SystemFields.Default.Count);
+    }
+
+    [Fact]
     public void CreateCliCommand_ReturnsValidCommand()
     {
         var command = RefDataCompareCommand.CreateCliCommand();

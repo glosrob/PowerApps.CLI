@@ -541,6 +541,107 @@ public class RefDataMigratorTests
     }
 
     [Fact]
+    public async Task MigrateAsync_IncludeFields_OrganizationIdIncludedButNotWritable_NotWritten()
+    {
+        // Arrange - organizationid is opted in via includeFields, but the real metadata marks it
+        // as not valid for create or update, so the writable check drops it
+        var config = new RefDataMigrateConfig
+        {
+            Tables = new List<MigrateTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "organizationid" } }
+            }
+        };
+        SetupMetadata("rob_setting", CreateEntityMetadata("rob_setting", "rob_settingid",
+            CreateAttributeMetadata("rob_name", true, true),
+            CreateAttributeMetadata("organizationid", false, false)));
+
+        var record = new Entity("rob_setting", Guid.NewGuid());
+        record["rob_name"] = "Setting";
+        record["organizationid"] = new EntityReference("organization", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", record);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        var result = await _migrator.MigrateAsync(config, dryRun: false, force: true);
+
+        // Assert - only the flat pass runs, and nothing carries organizationid
+        var upsert = Assert.IsType<UpsertRequest>(Assert.Single(Assert.Single(captured)));
+        Assert.True(upsert.Target.Contains("rob_name"));
+        Assert.False(upsert.Target.Contains("organizationid"));
+        Assert.Equal(0, result.TableResults[0].LookupsPatchedCount);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_IncludeFields_OrganizationIdIncludedAndWritable_WrittenInLookupPass()
+    {
+        // Documents behaviour: if metadata ever reports organizationid as writable and the user
+        // names it in includeFields, it is treated like any other opted-in lookup and written
+        var orgRef = new EntityReference("organization", Guid.NewGuid());
+        var config = new RefDataMigrateConfig
+        {
+            Tables = new List<MigrateTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "OrganizationId" } }
+            }
+        };
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "organizationid"));
+
+        var record = new Entity("rob_setting", Guid.NewGuid());
+        record["rob_name"] = "Setting";
+        record["organizationid"] = orgRef;
+        SetupSourceRecords("rob_setting", record);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        var result = await _migrator.MigrateAsync(config, dryRun: false, force: true);
+
+        // Assert
+        Assert.Equal(2, captured.Count);
+        var flat = Assert.IsType<UpsertRequest>(Assert.Single(captured[0]));
+        Assert.False(flat.Target.Contains("organizationid"));
+        var lookup = Assert.IsType<UpsertRequest>(Assert.Single(captured[1]));
+        Assert.Equal(orgRef, lookup.Target["organizationid"]);
+        Assert.Equal(1, result.TableResults[0].LookupsPatchedCount);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_OrganizationIdIncludedAndExcluded_ExcludeWins()
+    {
+        // Arrange
+        var config = new RefDataMigrateConfig
+        {
+            Tables = new List<MigrateTableConfig>
+            {
+                new()
+                {
+                    LogicalName = "rob_setting",
+                    IncludeFields = new List<string> { "rob_name", "organizationid" },
+                    ExcludeFields = new List<string> { "ORGANIZATIONID" }
+                }
+            }
+        };
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "organizationid"));
+
+        var record = new Entity("rob_setting", Guid.NewGuid());
+        record["rob_name"] = "Setting";
+        record["organizationid"] = new EntityReference("organization", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", record);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        var result = await _migrator.MigrateAsync(config, dryRun: false, force: true);
+
+        // Assert
+        var upsert = Assert.IsType<UpsertRequest>(Assert.Single(Assert.Single(captured)));
+        Assert.False(upsert.Target.Contains("organizationid"));
+        Assert.Equal(0, result.TableResults[0].LookupsPatchedCount);
+    }
+
+    [Fact]
     public async Task MigrateAsync_IncludeFields_OwnerIdIncluded_WrittenInLookupPass()
     {
         // Arrange
