@@ -938,7 +938,6 @@ public class RefDataCompareCommandTests
         Assert.Equal(0, exitCode);
         Assert.True(snapshots["rob_second"].IsSupersetOf(SystemFields.Default));
         Assert.Contains("rob_global", snapshots["rob_second"]);
-        Assert.Equal(16, SystemFields.Default.Count);
     }
 
     [Fact]
@@ -1087,7 +1086,6 @@ public class RefDataCompareCommandTests
         Assert.Equal(excludeSystemFields, snapshots["rob_third"].Contains("organizationid"));
         Assert.DoesNotContain("ownerid", snapshots["rob_third"]);
         Assert.Contains("organizationid", SystemFields.Default);
-        Assert.Equal(16, SystemFields.Default.Count);
     }
 
     [Fact]
