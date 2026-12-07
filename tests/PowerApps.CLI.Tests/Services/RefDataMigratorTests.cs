@@ -626,6 +626,36 @@ public class RefDataMigratorTests
         Assert.Equal(0, result.TableResults[0].LookupsPatchedCount);
     }
 
+    public static IEnumerable<object[]> DefaultSystemFieldNames()
+    {
+        return SystemFields.Default.Select(f => new object[] { f });
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public async Task MigrateAsync_EveryDefaultSystemField_NotWrittenWhenNotIncluded(string fieldName)
+    {
+        // Arrange - the metadata says the column is writable, so only the shared
+        // system-field list keeps it out
+        var config = CreateConfig("rob_setting");
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", fieldName));
+
+        var record = new Entity("rob_setting", Guid.NewGuid());
+        record["rob_name"] = "Setting";
+        record[fieldName] = "value";
+        SetupSourceRecords("rob_setting", record);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        await _migrator.MigrateAsync(config, dryRun: false, force: true);
+
+        // Assert
+        var upsert = Assert.IsType<UpsertRequest>(Assert.Single(Assert.Single(captured)));
+        Assert.True(upsert.Target.Contains("rob_name"));
+        Assert.False(upsert.Target.Contains(fieldName));
+    }
+
     [Fact]
     public async Task MigrateAsync_IncludeFieldsWithoutOwnerId_OwnerIdNotWritten()
     {

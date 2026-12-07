@@ -199,6 +199,50 @@ public class RecordComparerTests
         Assert.Empty(result.Differences);
     }
 
+    public static IEnumerable<object[]> DefaultSystemFieldNames()
+    {
+        return SystemFields.Default.Select(f => new object[] { f });
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public void CompareRecords_EveryDefaultSystemField_IsIgnored(string fieldName)
+    {
+        // Arrange - the field differs between source and target, nothing else does
+        var id = Guid.NewGuid();
+        var source = CreateSettingRecord(id, fieldName, "source-value", null);
+        var target = CreateSettingRecord(id, fieldName, "target-value", null);
+
+        // Act
+        var result = Compare(source, target);
+
+        // Assert
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public void CompareRecords_EveryDefaultSystemField_ComparedWhenExplicitlyIncluded(string fieldName)
+    {
+        // Arrange
+        var id = Guid.NewGuid();
+        var source = CreateSettingRecord(id, fieldName, "source-value", null);
+        var target = CreateSettingRecord(id, fieldName, "target-value", null);
+
+        // Act
+        var result = _comparer.CompareRecords(
+            "rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(),
+            includeFields: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { fieldName },
+            primaryIdField: "rob_settingid");
+
+        // Assert
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(fieldName, fieldDifference.FieldName, ignoreCase: true);
+    }
+
     [Fact]
     public void CompareRecords_OwnerIdDiffers_NotIncluded_ReturnsNoDifference()
     {

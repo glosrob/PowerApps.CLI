@@ -461,6 +461,41 @@ public class RefDataCompareCommandTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_NoIncludeFields_ExcludesEveryDefaultSystemField()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var excluded = await RunAndCaptureExcludeFieldsAsync(config);
+
+        foreach (var field in SystemFields.Default)
+        {
+            Assert.Contains(field, excluded);
+        }
+        Assert.Contains("timezoneruleversionnumber", excluded);
+        Assert.Contains("utcconversiontimezonecode", excluded);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ExcludeSystemFieldsFalse_NoDefaultSystemFieldInExcludeSet()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var excluded = await RunAndCaptureExcludeFieldsAsync(config);
+
+        foreach (var field in SystemFields.Default)
+        {
+            Assert.DoesNotContain(field, excluded);
+        }
+    }
+
+    [Fact]
     public async Task ExecuteAsync_ExcludeSystemFieldsFalse_SystemFieldsNotInExcludeSet()
     {
         var config = new RefDataCompareConfig

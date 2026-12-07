@@ -9,15 +9,6 @@ namespace PowerApps.CLI.Services;
 
 public class RefDataMigrator : IRefDataMigrator
 {
-    private static readonly HashSet<string> SystemFields = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "createdby", "createdon", "createdonbehalfby",
-        "modifiedby", "modifiedon", "modifiedonbehalfby",
-        "ownerid", "owninguser", "owningteam", "owningbusinessunit",
-        "versionnumber", "importsequencenumber", "overriddencreatedon",
-        "timezoneruleversionnumber", "utcconversiontimezonecode"
-    };
-
     private static readonly HashSet<string> StateFields = new(StringComparer.OrdinalIgnoreCase)
     {
         "statecode", "statuscode"
@@ -588,7 +579,7 @@ public class RefDataMigrator : IRefDataMigrator
 
             // A system field named explicitly in includeFields is opted back in (e.g. ownerid).
             // Non-writable system fields still drop out via the IsValidForCreate/Update check below.
-            if (SystemFields.Contains(attr.LogicalName) && !isIncluded)
+            if (SystemFields.Default.Contains(attr.LogicalName) && !isIncluded)
             {
                 continue;
             }

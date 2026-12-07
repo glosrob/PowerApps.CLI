@@ -365,21 +365,13 @@ public class RefDataCompareCommand
         return config ?? throw new InvalidOperationException("Failed to parse configuration file");
     }
 
-    private static readonly string[] SystemFields =
-    {
-        "createdby", "createdon", "createdonbehalfby",
-        "modifiedby", "modifiedon", "modifiedonbehalfby",
-        "ownerid", "owninguser", "owningteam", "owningbusinessunit",
-        "versionnumber", "importsequencenumber", "overriddencreatedon"
-    };
-
     private static HashSet<string> BuildSystemFieldSet(RefDataCompareConfig config)
     {
         var systemFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (config.ExcludeSystemFields)
         {
-            systemFields.UnionWith(SystemFields);
+            systemFields.UnionWith(SystemFields.Default);
         }
 
         return systemFields;

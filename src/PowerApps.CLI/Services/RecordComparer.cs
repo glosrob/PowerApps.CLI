@@ -9,15 +9,6 @@ namespace PowerApps.CLI.Services;
 /// </summary>
 public class RecordComparer : IRecordComparer
 {
-    private static readonly HashSet<string> DefaultSystemFields = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "createdby", "createdon", "createdonbehalfby",
-        "modifiedby", "modifiedon", "modifiedonbehalfby",
-        "ownerid", "owninguser", "owningteam", "owningbusinessunit",
-        "versionnumber", "importsequencenumber", "overriddencreatedon",
-        "timezoneruleversionnumber", "utcconversiontimezonecode"
-    };
-
     public TableComparisonResult CompareRecords(
         string tableName,
         EntityCollection sourceRecords,
@@ -262,7 +253,7 @@ public class RecordComparer : IRecordComparer
         var isExplicitlyIncluded = includeFields != null && includeFields.Contains(fieldName);
 
         // Exclude if it's a default system field
-        if (DefaultSystemFields.Contains(fieldName) && !isExplicitlyIncluded)
+        if (SystemFields.Default.Contains(fieldName) && !isExplicitlyIncluded)
         {
             return true;
         }
