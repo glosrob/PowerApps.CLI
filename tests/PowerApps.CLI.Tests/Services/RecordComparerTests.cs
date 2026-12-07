@@ -1327,6 +1327,160 @@ public class RecordComparerTests
 
     #endregion
 
+    #region Primary-ID guess and system-field edge cases (#143)
+
+    [Fact]
+    public void CompareRecords_ActivityTable_NoPrimaryIdField_ActivityIdMatchingRecordId_NoSpuriousDifference()
+    {
+        // Activity tables key on activityid, not <tableName>id (e.g. "emailid"). The guess no longer
+        // covers activityid, but records are paired by Id so activityid matches on both sides and
+        // no difference is reported.
+        var id = Guid.NewGuid();
+        var source = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", id } });
+        var target = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", id } });
+
+        var result = _comparer.CompareRecords("email",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("activityid", false)]
+    [InlineData("ActivityId", false)]
+    public void CompareRecords_ActivityTable_ActivityIdOnlyExcludedWhenConfigured(string? primaryIdField, bool expectDifference)
+    {
+        // Documents behaviour: without primaryIdField, activityid is an ordinary column on an
+        // activity table. The values differ here only to show whether it is compared.
+        var id = Guid.NewGuid();
+        var source = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", Guid.NewGuid() } });
+        var target = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords("email",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: primaryIdField);
+
+        Assert.Equal(expectDifference, result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void CompareRecords_BlankPrimaryIdField_FallsBackToTableNameGuess(string primaryIdField)
+    {
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: primaryIdField);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_PrimaryIdFieldDifferentCaseToColumn_StillExcluded()
+    {
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_customkey", Guid.NewGuid() } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_customkey", Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: "ROB_CustomKey");
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData("rob_set", "rob_settingid")]          // table name is a prefix of another table's key
+    [InlineData("rob_setting", "rob_settingidentifier")] // starts with the guessed key
+    [InlineData("rob_setting", "rob_parent_rob_settingid")] // ends with the guessed key
+    [InlineData("rob_setting", "settingid")]          // key without the publisher prefix
+    public void CompareRecords_NoPrimaryIdField_NearMissColumnNames_AreCompared(string tableName, string column)
+    {
+        // The guess is an exact (case-insensitive) match on <tableName>id, not a prefix/suffix match
+        var id = Guid.NewGuid();
+        var source = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { column, "a" } });
+        var target = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { column, "b" } });
+
+        var result = _comparer.CompareRecords(tableName,
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(column, fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_EmptyExcludeSet_EverySystemFieldAndLookupCompared_OnlyPrimaryIdSkipped()
+    {
+        // With nothing excluded the comparer hides only the primary ID: every default system field
+        // that differs is reported, with no list of its own
+        var id = Guid.NewGuid();
+        var sourceAttrs = new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } };
+        var targetAttrs = new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } };
+        foreach (var field in SystemFields.Default)
+        {
+            sourceAttrs[field] = "source";
+            targetAttrs[field] = "target";
+        }
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", sourceAttrs) } },
+            new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", targetAttrs) } },
+            new HashSet<string>());
+
+        var reported = GetFieldDifferences(result).Select(f => f.FieldName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.True(reported.SetEquals(SystemFields.Default));
+    }
+
+    [Fact]
+    public void CompareRecords_DoesNotModifyCallerExcludeOrIncludeSets()
+    {
+        var (source, target) = CreateOwnerPair();
+        var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "createdon" };
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        _comparer.CompareRecords("rob_setting", source, target, exclude, include);
+
+        Assert.Equal(new[] { "createdon" }, exclude);
+        Assert.Equal(new[] { "ownerid" }, include);
+    }
+
+    [Fact]
+    public void CompareAssociations_SystemFieldsDifferOnIntersectRecords_NoDifference()
+    {
+        // The N:N path only compares the key pair: system fields on the intersect records (which
+        // are not filtered by excludeSystemFields at all) never produce a difference
+        var id1 = Guid.NewGuid();
+        var id2 = Guid.NewGuid();
+        var sourceAssoc = CreateAssociation("rob_setting_contact", id1, id2, "rob_settingid", "contactid");
+        sourceAssoc["versionnumber"] = 1L;
+        sourceAssoc["createdon"] = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var targetAssoc = CreateAssociation("rob_setting_contact", id1, id2, "rob_settingid", "contactid");
+        targetAssoc["versionnumber"] = 2L;
+        targetAssoc["createdon"] = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var result = _comparer.CompareAssociations("rob_setting_contact",
+            new EntityCollection { Entities = { sourceAssoc } },
+            new EntityCollection { Entities = { targetAssoc } },
+            "rob_settingid", "contactid",
+            new Dictionary<Guid, string>(), new Dictionary<Guid, string>());
+
+        Assert.False(result.HasDifferences);
+    }
+
+    #endregion
+
     #region Helper Methods
 
     private TableComparisonResult Compare(Entity source, Entity target)

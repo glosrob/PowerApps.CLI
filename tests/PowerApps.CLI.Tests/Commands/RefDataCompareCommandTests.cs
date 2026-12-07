@@ -768,6 +768,140 @@ public class RefDataCompareCommandTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_IncludeFieldsWithoutSystemFields_NoSystemFieldDifferences()
+    {
+        // excludeSystemFields false stops the command hiding system fields, but an include
+        // allowlist still restricts what is compared
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_IncludeFieldsNamesCreatedOn_OnlyCreatedOnReported()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "CreatedOn" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal("createdon", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_DefaultExcludeSystemFields_CreatedOnIncluded_ReportedOwnerStillHidden()
+    {
+        // Opting in is per field: naming createdon does not let ownerid through
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "createdon" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal("createdon", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_IncludedButTableExcluded_ExcludeWins()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig>
+            {
+                new()
+                {
+                    LogicalName = "rob_setting",
+                    IncludeFields = new List<string> { "rob_name", "createdon", "ownerid" },
+                    ExcludeFields = new List<string> { "OwnerId" }
+                }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal("createdon", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_PrimaryIdFieldNotTableNameId_TableNameIdMatchingRecordId_NoSpuriousDifference()
+    {
+        // primaryIdField set to another column means the <tableName>id guess is not applied, so
+        // rob_settingid is compared - it equals the record Id on both sides, so no difference
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting", PrimaryIdField = "rob_customkey" } }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(config, "rob_customkey", Guid.NewGuid(), Guid.NewGuid());
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ComparerMutatesExcludeSet_DoesNotLeakIntoNextTableOrSharedList()
+    {
+        // Each table gets its own exclude set, built from the shared immutable SystemFields list
+        var config = new RefDataCompareConfig
+        {
+            GlobalExcludeFields = new List<string> { "rob_global" },
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_first" },
+                new() { LogicalName = "rob_second" }
+            }
+        };
+        SetupConfigFile("config.json", config);
+        _mockSourceClient.Setup(c => c.RetrieveRecords(It.IsAny<string>(), It.IsAny<string?>())).Returns(new EntityCollection());
+        _mockTargetClient.Setup(c => c.RetrieveRecords(It.IsAny<string>(), It.IsAny<string?>())).Returns(new EntityCollection());
+
+        var snapshots = new Dictionary<string, HashSet<string>>();
+        _mockComparer.Setup(c => c.CompareRecords(
+                It.IsAny<string>(), It.IsAny<EntityCollection>(), It.IsAny<EntityCollection>(),
+                It.IsAny<HashSet<string>>(), It.IsAny<ISet<string>?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Callback<string, EntityCollection, EntityCollection, HashSet<string>, ISet<string>?, string?, string?>(
+                (table, _, _, exclude, _, _, _) =>
+                {
+                    snapshots[table] = new HashSet<string>(exclude, StringComparer.OrdinalIgnoreCase);
+                    exclude.Clear();
+                })
+            .Returns(new TableComparisonResult());
+
+        var exitCode = await _command.ExecuteAsync("config.json", "report.xlsx");
+
+        Assert.Equal(0, exitCode);
+        Assert.True(snapshots["rob_second"].IsSupersetOf(SystemFields.Default));
+        Assert.Contains("rob_global", snapshots["rob_second"]);
+        Assert.Equal(15, SystemFields.Default.Count);
+    }
+
+    [Fact]
     public void CreateCliCommand_ReturnsValidCommand()
     {
         var command = RefDataCompareCommand.CreateCliCommand();
