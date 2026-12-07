@@ -1867,6 +1867,260 @@ public class RefDataMigratorTests
 
     #endregion
 
+    #region Included System Field (ownerid) Edge Cases
+
+    private static RefDataMigrateConfig CreateOwnerIncludedConfig(bool createOnly = false, params string[] excludeFields)
+    {
+        return new RefDataMigrateConfig
+        {
+            Tables = new List<MigrateTableConfig>
+            {
+                new()
+                {
+                    LogicalName = "rob_setting",
+                    CreateOnly = createOnly,
+                    IncludeFields = new List<string> { "rob_name", "ownerid" },
+                    ExcludeFields = excludeFields.ToList()
+                }
+            }
+        };
+    }
+
+    [Fact]
+    public async Task MigrateAsync_CreateOnly_OwnerIdIncluded_NewRecordGetsOwner_ExistingRecordUntouched()
+    {
+        // Arrange - one new record, one existing record whose owner differs in target
+        var newId = Guid.NewGuid();
+        var existingId = Guid.NewGuid();
+        var newOwner = new EntityReference("team", Guid.NewGuid());
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "ownerid"));
+
+        var sourceNew = new Entity("rob_setting", newId);
+        sourceNew["rob_name"] = "New";
+        sourceNew["ownerid"] = newOwner;
+        var sourceExisting = new Entity("rob_setting", existingId);
+        sourceExisting["rob_name"] = "Existing";
+        sourceExisting["ownerid"] = new EntityReference("team", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", sourceNew, sourceExisting);
+
+        var targetExisting = new Entity("rob_setting", existingId);
+        targetExisting["rob_name"] = "Existing";
+        targetExisting["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+        SetupTargetRecords("rob_setting", targetExisting);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        var result = await _migrator.MigrateAsync(CreateOwnerIncludedConfig(createOnly: true), dryRun: false, force: false);
+
+        // Assert - Create for the new record without ownerid, then the owner set in the lookup pass;
+        // the existing record is never reassigned
+        Assert.Equal(2, captured.Count);
+        var create = Assert.IsType<CreateRequest>(Assert.Single(captured[0]));
+        Assert.Equal(newId, create.Target.Id);
+        Assert.False(create.Target.Contains("ownerid"));
+        var patch = Assert.IsType<UpsertRequest>(Assert.Single(captured[1]));
+        Assert.Equal(newId, patch.Target.Id);
+        Assert.Equal(newOwner, patch.Target["ownerid"]);
+        Assert.Equal(1, result.TableResults[0].ExistingSkippedCount);
+        Assert.Equal(1, result.TableResults[0].LookupsPatchedCount);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_CreateOnlyWithForce_OwnerIdIncluded_ExistingRecordStillNotReassigned()
+    {
+        // Arrange - --force must not let a create-only table reassign an existing record's owner
+        var recordId = Guid.NewGuid();
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "ownerid"));
+
+        var source = new Entity("rob_setting", recordId);
+        source["rob_name"] = "Setting";
+        source["ownerid"] = new EntityReference("team", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", source);
+
+        var target = new Entity("rob_setting", recordId);
+        target["rob_name"] = "Setting";
+        target["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+        SetupTargetRecords("rob_setting", target);
+
+        SetupExecuteMultiple(CreateSuccessResponse(0));
+
+        // Act
+        var result = await _migrator.MigrateAsync(CreateOwnerIncludedConfig(createOnly: true), dryRun: false, force: true);
+
+        // Assert
+        Assert.Equal(0, result.TableResults[0].LookupsPatchedCount);
+        _mockTargetClient.Verify(c => c.ExecuteMultiple(It.IsAny<OrganizationRequestCollection>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_DryRun_OwnerIdIncludedAndChanged_ReportsPatchButWritesNothing()
+    {
+        // Arrange
+        var recordId = Guid.NewGuid();
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "ownerid"));
+
+        var source = new Entity("rob_setting", recordId);
+        source["rob_name"] = "Setting";
+        source["ownerid"] = new EntityReference("team", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", source);
+
+        var target = new Entity("rob_setting", recordId);
+        target["rob_name"] = "Setting";
+        target["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+        SetupTargetRecords("rob_setting", target);
+
+        // Act
+        var result = await _migrator.MigrateAsync(CreateOwnerIncludedConfig(), dryRun: true, force: false);
+
+        // Assert - the owner change is counted, but nothing reaches the target
+        Assert.True(result.IsDryRun);
+        Assert.Equal(1, result.TableResults[0].LookupsPatchedCount);
+        Assert.Equal(0, result.TableResults[0].UpsertedCount);
+        _mockTargetClient.Verify(c => c.ExecuteMultiple(It.IsAny<OrganizationRequestCollection>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_OwnerIdIncluded_ExcludeInDifferentCase_ExcludeStillWins()
+    {
+        // Arrange - include "ownerid", exclude "OWNERID"
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "ownerid"));
+
+        var record = new Entity("rob_setting", Guid.NewGuid());
+        record["rob_name"] = "Setting";
+        record["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", record);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        var result = await _migrator.MigrateAsync(CreateOwnerIncludedConfig(false, "OWNERID"), dryRun: false, force: true);
+
+        // Assert
+        var upsert = Assert.IsType<UpsertRequest>(Assert.Single(Assert.Single(captured)));
+        Assert.False(upsert.Target.Contains("ownerid"));
+        Assert.Equal(0, result.TableResults[0].LookupsPatchedCount);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_IncludeFieldsNamesPrimaryKey_PrimaryKeyNotWrittenAsColumn()
+    {
+        // Arrange - the primary key is named in includeFields alongside ownerid; it must still be
+        // carried only as the record Id, never as a column value
+        var recordId = Guid.NewGuid();
+        var config = new RefDataMigrateConfig
+        {
+            Tables = new List<MigrateTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_settingid", "rob_name", "ownerid" } }
+            }
+        };
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_settingid", "rob_name", "ownerid"));
+
+        var record = new Entity("rob_setting", recordId);
+        record["rob_settingid"] = recordId;
+        record["rob_name"] = "Setting";
+        record["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", record);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        await _migrator.MigrateAsync(config, dryRun: false, force: true);
+
+        // Assert
+        Assert.Equal(2, captured.Count);
+        var flat = Assert.IsType<UpsertRequest>(Assert.Single(captured[0]));
+        Assert.Equal(recordId, flat.Target.Id);
+        Assert.False(flat.Target.Contains("rob_settingid"));
+        var lookup = Assert.IsType<UpsertRequest>(Assert.Single(captured[1]));
+        Assert.False(lookup.Target.Contains("rob_settingid"));
+        Assert.True(lookup.Target.Contains("ownerid"));
+    }
+
+    [Fact]
+    public async Task MigrateAsync_OwnerIdIncluded_OwnerMissingInTarget_ErrorRecordedInLookupPass()
+    {
+        // Arrange - plan item 3: no owner validation, Dataverse's fault is reported per record
+        var recordId = Guid.NewGuid();
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "ownerid"));
+
+        var record = new Entity("rob_setting", recordId);
+        record["rob_name"] = "Setting";
+        record["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", record);
+
+        _mockTargetClient.SetupSequence(c => c.ExecuteMultiple(It.IsAny<OrganizationRequestCollection>(), It.IsAny<bool>()))
+            .Returns(CreateSuccessResponse(1))
+            .Returns(CreateFaultedResponse(0, "systemuser With Id = ... Does Not Exist"));
+
+        // Act
+        var result = await _migrator.MigrateAsync(CreateOwnerIncludedConfig(), dryRun: false, force: true);
+
+        // Assert - flat write succeeded, owner patch failed and is reported against the record
+        var table = result.TableResults[0];
+        Assert.Equal(1, table.UpsertedCount);
+        Assert.Equal(0, table.LookupsPatchedCount);
+        var error = Assert.Single(table.Errors);
+        Assert.Equal(recordId, error.RecordId);
+        Assert.Equal("Patch (lookups)", error.Phase);
+        Assert.Contains("Does Not Exist", error.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_DiffMode_OwnerIdIncluded_SameOwnerIdDifferentOwnerType_Skipped()
+    {
+        // Lookups compare by record ID only (AttributeValues.AreEqual ignores the table), so the
+        // same GUID as systemuser vs team counts as unchanged. GUIDs are unique across tables in
+        // practice; this documents the behaviour rather than endorsing it.
+        var recordId = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name", "ownerid"));
+
+        var source = new Entity("rob_setting", recordId);
+        source["rob_name"] = "Setting";
+        source["ownerid"] = new EntityReference("team", ownerId);
+        SetupSourceRecords("rob_setting", source);
+
+        var target = new Entity("rob_setting", recordId);
+        target["rob_name"] = "Setting";
+        target["ownerid"] = new EntityReference("systemuser", ownerId);
+        SetupTargetRecords("rob_setting", target);
+
+        SetupExecuteMultiple(CreateSuccessResponse(0));
+
+        // Act
+        var result = await _migrator.MigrateAsync(CreateOwnerIncludedConfig(), dryRun: false, force: false);
+
+        // Assert
+        Assert.Equal(1, result.TableResults[0].SkippedCount);
+        _mockTargetClient.Verify(c => c.ExecuteMultiple(It.IsAny<OrganizationRequestCollection>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task MigrateAsync_OwnerIdIncluded_ButNotInTargetMetadata_NotWritten()
+    {
+        // Arrange - an organisation-owned table has no ownerid column; naming it must not inject one
+        SetupMetadata("rob_setting", CreateMetadata("rob_setting", "rob_settingid", "rob_name"));
+
+        var record = new Entity("rob_setting", Guid.NewGuid());
+        record["rob_name"] = "Setting";
+        record["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+        SetupSourceRecords("rob_setting", record);
+
+        var captured = CaptureExecuteMultiple();
+
+        // Act
+        var result = await _migrator.MigrateAsync(CreateOwnerIncludedConfig(), dryRun: false, force: true);
+
+        // Assert
+        var upsert = Assert.IsType<UpsertRequest>(Assert.Single(Assert.Single(captured)));
+        Assert.False(upsert.Target.Contains("ownerid"));
+        Assert.Equal(0, result.TableResults[0].LookupsPatchedCount);
+    }
+
+    #endregion
+
     #region Helper Methods
 
     private RefDataMigrateConfig CreateConfig(string tableName, bool manageState = false)

@@ -503,6 +503,99 @@ public class RefDataCompareCommandTests
         return captured;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_RealComparer_OwnerIdIncluded_ReportsOwnerDifference(bool excludeSystemFields)
+    {
+        // End to end through the real RecordComparer: the command's exclude set and the comparer's
+        // own default system fields must both let an included ownerid through, whatever
+        // excludeSystemFields says, and with no primaryIdField configured
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = excludeSystemFields,
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "OwnerId", "rob_settingid" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(config, ownerDiffers: true);
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_OwnerIdNotIncluded_NoDifference()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(config, ownerDiffers: true);
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_OwnerIdIncludedButGloballyExcludedInOtherCase_NoDifference()
+    {
+        var config = new RefDataCompareConfig
+        {
+            GlobalExcludeFields = new List<string> { "OWNERID" },
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "ownerid" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(config, ownerDiffers: true);
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    private async Task<TableComparisonResult> RunWithRealComparerAsync(RefDataCompareConfig config, bool ownerDiffers)
+    {
+        SetupConfigFile("config.json", config);
+
+        var id = Guid.NewGuid();
+        var source = new Entity("rob_setting", id);
+        source["rob_settingid"] = id;
+        source["rob_name"] = "Setting";
+        source["ownerid"] = new EntityReference("team", Guid.NewGuid());
+        var target = new Entity("rob_setting", id);
+        target["rob_settingid"] = id;
+        target["rob_name"] = "Setting";
+        target["ownerid"] = ownerDiffers ? new EntityReference("systemuser", Guid.NewGuid()) : source["ownerid"];
+
+        _mockSourceClient.Setup(c => c.RetrieveRecords("rob_setting", It.IsAny<string?>()))
+            .Returns(new EntityCollection { Entities = { source } });
+        _mockTargetClient.Setup(c => c.RetrieveRecords("rob_setting", It.IsAny<string?>()))
+            .Returns(new EntityCollection { Entities = { target } });
+
+        ComparisonResult? reported = null;
+        _mockReporter.Setup(r => r.GenerateReportAsync(It.IsAny<ComparisonResult>(), It.IsAny<string>()))
+            .Callback<ComparisonResult, string>((result, _) => reported = result)
+            .Returns(Task.CompletedTask);
+
+        var command = new RefDataCompareCommand(
+            _mockLogger.Object,
+            _mockSourceClient.Object,
+            _mockTargetClient.Object,
+            new RecordComparer(),
+            _mockReporter.Object,
+            _mockFileWriter.Object);
+
+        var exitCode = await command.ExecuteAsync("config.json", "report.xlsx");
+
+        Assert.Equal(0, exitCode);
+        Assert.NotNull(reported);
+        return Assert.Single(reported!.TableResults);
+    }
+
     [Fact]
     public void CreateCliCommand_ReturnsValidCommand()
     {
