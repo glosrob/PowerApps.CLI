@@ -59,7 +59,7 @@ public class RecordComparer : IRecordComparer
             var sourceEntity = sourceDict[commonId];
             var targetEntity = targetDict[commonId];
 
-            var fieldDifferences = CompareFields(sourceEntity, targetEntity, excludeFields, includeFields, primaryIdField);
+            var fieldDifferences = CompareFields(tableName, sourceEntity, targetEntity, excludeFields, includeFields, primaryIdField);
 
             if (fieldDifferences.Any())
             {
@@ -76,14 +76,14 @@ public class RecordComparer : IRecordComparer
         return result;
     }
 
-    private List<FieldDifference> CompareFields(Entity sourceEntity, Entity targetEntity, HashSet<string> excludeFields, ISet<string>? includeFields, string? primaryIdField = null)
+    private List<FieldDifference> CompareFields(string tableName, Entity sourceEntity, Entity targetEntity, HashSet<string> excludeFields, ISet<string>? includeFields, string? primaryIdField = null)
     {
         var differences = new List<FieldDifference>();
 
         // Combine all attribute names from both entities
         var allAttributes = sourceEntity.Attributes.Keys
             .Union(targetEntity.Attributes.Keys)
-            .Where(attr => !ShouldExcludeField(attr, excludeFields, includeFields, primaryIdField))
+            .Where(attr => !ShouldExcludeField(tableName, attr, excludeFields, primaryIdField))
             .ToList();
 
         // Apply include allowlist if specified
@@ -240,7 +240,7 @@ public class RecordComparer : IRecordComparer
         return lookup;
     }
 
-    private static bool ShouldExcludeField(string fieldName, HashSet<string> excludeFields, ISet<string>? includeFields, string? primaryIdField = null)
+    private static bool ShouldExcludeField(string tableName, string fieldName, HashSet<string> excludeFields, string? primaryIdField = null)
     {
         // Exclude if in the exclude set the caller supplied - explicit excludes always win over
         // includes. The comparer applies no default system-field list of its own: the caller
@@ -250,27 +250,10 @@ public class RecordComparer : IRecordComparer
             return true;
         }
 
-        var isExplicitlyIncluded = includeFields != null && includeFields.Contains(fieldName);
+        // Exclude the primary ID column: the configured one if given, otherwise <tableName>id
+        // (e.g. "accountid" for account). Records are already paired by Id, so it never differs.
+        var primaryId = string.IsNullOrWhiteSpace(primaryIdField) ? $"{tableName}id" : primaryIdField;
 
-        // Exclude the primary ID attribute if specified
-        if (!string.IsNullOrWhiteSpace(primaryIdField) && 
-            string.Equals(fieldName, primaryIdField, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        // Try to auto-detect primary ID if not specified
-        // (skipped for explicitly included fields - ownerid would otherwise look like a primary key)
-        if (string.IsNullOrWhiteSpace(primaryIdField) &&
-            !isExplicitlyIncluded &&
-            fieldName.EndsWith("id", StringComparison.OrdinalIgnoreCase) && 
-            fieldName.Length > 2 && 
-            !fieldName.Contains("_"))
-        {
-            // This is likely the primary key (e.g., "accountid")
-            return true;
-        }
-
-        return false;
+        return string.Equals(fieldName, primaryId, StringComparison.OrdinalIgnoreCase);
     }
 }

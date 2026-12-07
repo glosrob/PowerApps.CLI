@@ -544,8 +544,8 @@ public class RefDataCompareCommandTests
     public async Task ExecuteAsync_RealComparer_OwnerIdIncluded_ReportsOwnerDifference(bool excludeSystemFields)
     {
         // End to end through the real RecordComparer: the command's exclude set must let an included
-        // ownerid through, whatever excludeSystemFields says, and with no primaryIdField configured
-        // (the comparer's primary-key guess must not swallow it either)
+        // ownerid through, whatever excludeSystemFields says, and with no primaryIdField configured.
+        // rob_settingid is the guessed primary key, so naming it adds no difference.
         var config = new RefDataCompareConfig
         {
             ExcludeSystemFields = excludeSystemFields,
@@ -678,11 +678,10 @@ public class RefDataCompareCommandTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_NoPrimaryIdField_OwnerIdStillHiddenByPrimaryKeyGuess()
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_NoPrimaryIdField_ReportsCreatedOnAndOwnerDifferences()
     {
-        // Documents a known limitation: without primaryIdField the comparer guesses that any column
-        // ending in "id" with no underscore is the primary key, which catches ownerid. createdon is
-        // still reported. Set primaryIdField, or name ownerid in includeFields, to compare the owner.
+        // Without primaryIdField the comparer only treats <tableName>id as the primary key, so
+        // ownerid is reported alongside createdon
         var config = new RefDataCompareConfig
         {
             ExcludeSystemFields = false,
@@ -692,8 +691,8 @@ public class RefDataCompareCommandTests
         var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
 
         var difference = Assert.Single(tableResult.Differences);
-        var fieldDifference = Assert.Single(difference.FieldDifferences);
-        Assert.Equal("createdon", fieldDifference.FieldName);
+        var fieldNames = difference.FieldDifferences.Select(f => f.FieldName).OrderBy(f => f).ToList();
+        Assert.Equal(new[] { "createdon", "ownerid" }, fieldNames);
     }
 
     private Task<TableComparisonResult> RunWithRealComparerAsync(RefDataCompareConfig config, string fieldName, object sourceValue, object targetValue)

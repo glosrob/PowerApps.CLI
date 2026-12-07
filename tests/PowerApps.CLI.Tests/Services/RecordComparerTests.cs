@@ -276,15 +276,88 @@ public class RecordComparerTests
     }
 
     [Fact]
-    public void CompareRecords_OwnerIdDiffers_NotIncluded_NoPrimaryIdField_HiddenByPrimaryKeyGuess()
+    public void CompareRecords_OwnerIdDiffers_NotIncluded_NoPrimaryIdField_ReportsOwnerDifference()
     {
-        // Without primaryIdField, a column ending in "id" with no underscore is guessed to be the
-        // primary key and skipped - ownerid matches that guess unless it is named in includeFields
+        // Without primaryIdField only <tableName>id is treated as the primary key, so ownerid is
+        // compared like any other column (it used to be swallowed by a looser "ends in id" guess)
         var (source, target) = CreateOwnerPair();
 
         var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>());
 
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+    }
+
+    [Theory]
+    [InlineData("account", "accountid")]
+    [InlineData("account", "AccountId")]
+    [InlineData("Account", "accountid")]
+    [InlineData("rob_setting", "rob_settingid")]
+    [InlineData("rob_setting", "ROB_SETTINGID")]
+    public void CompareRecords_NoPrimaryIdField_TableNameIdColumnExcluded(string tableName, string idColumn)
+    {
+        // The guessed primary key is exactly <tableName>id, case-insensitive. The values differ
+        // here only to prove the column is skipped.
+        var id = Guid.NewGuid();
+        var source = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { idColumn, Guid.NewGuid() } });
+        var target = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { idColumn, Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords(tableName,
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
         Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData("account", "ownerid")]
+    [InlineData("account", "parentaccountid")]
+    [InlineData("account", "transactioncurrencyid")]
+    [InlineData("account", "primarycontactid")]
+    [InlineData("account", "masterid")]
+    [InlineData("rob_setting", "settingid")]
+    [InlineData("rob_setting", "rob_parentsettingid")]
+    public void CompareRecords_NoPrimaryIdField_OtherIdLookupsCompared(string tableName, string lookupColumn)
+    {
+        // Lookups ending in "id" are not mistaken for the primary key: only <tableName>id is
+        var id = Guid.NewGuid();
+        var source = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { lookupColumn, new EntityReference("account", Guid.NewGuid()) } });
+        var target = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { lookupColumn, new EntityReference("account", Guid.NewGuid()) } });
+
+        var result = _comparer.CompareRecords(tableName,
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(lookupColumn, fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_PrimaryIdFieldSet_ConfiguredColumnExcludedInsteadOfGuess()
+    {
+        // An explicit primaryIdField wins over the <tableName>id guess: the configured column is
+        // skipped and the guess is not applied as well
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "rob_customkey", Guid.NewGuid() },
+            { "rob_settingid", Guid.NewGuid() }
+        });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "rob_customkey", Guid.NewGuid() },
+            { "rob_settingid", Guid.NewGuid() }
+        });
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: "rob_customkey");
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("rob_settingid", fieldDifference.FieldName);
     }
 
     [Fact]
@@ -314,7 +387,7 @@ public class RecordComparerTests
     [InlineData("rob_settingid")]
     public void CompareRecords_OwnerIdDiffers_Included_ReportsOwnerDifference(string? primaryIdField)
     {
-        // Without a primaryIdField, the primary-key guess must not swallow an explicitly included ownerid
+        // With or without a primaryIdField, an included ownerid is compared
         var (source, target) = CreateOwnerPair();
         var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "ownerid" };
 
@@ -353,12 +426,29 @@ public class RecordComparerTests
     [Fact]
     public void CompareRecords_IncludeFieldsNamesPrimaryId_NoPrimaryIdField_NoSpuriousDifference()
     {
-        // The auto-detect bypass for included fields means an included primary key is now compared;
-        // it matches by definition (records are paired by Id), so it must not produce a difference
+        // Naming the primary key in includeFields must not produce a difference
         var id = Guid.NewGuid();
         var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", id } });
         var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", id } });
         var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "rob_settingid", "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_IncludeFieldsNamesGuessedPrimaryId_NoPrimaryIdField_StillExcluded()
+    {
+        // The <tableName>id guess wins over includeFields, as a configured primaryIdField does
+        // (the values differ here only to prove the field is skipped)
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "rob_settingid" };
 
         var result = _comparer.CompareRecords("rob_setting",
             new EntityCollection { Entities = { source } },
@@ -388,8 +478,7 @@ public class RecordComparerTests
     [Fact]
     public void CompareRecords_IncludedLookupEndingInId_NoPrimaryIdField_IsCompared()
     {
-        // Side effect of the bypass: a non-system lookup such as parentaccountid that looks like a
-        // primary key is compared when named in includeFields (it was silently dropped before)
+        // A lookup such as parentaccountid is not the account primary key, so it is compared
         var id = Guid.NewGuid();
         var source = CreateEntity("account", id, "Account", new Dictionary<string, object> { { "parentaccountid", new EntityReference("account", Guid.NewGuid()) } });
         var target = CreateEntity("account", id, "Account", new Dictionary<string, object> { { "parentaccountid", new EntityReference("account", Guid.NewGuid()) } });
