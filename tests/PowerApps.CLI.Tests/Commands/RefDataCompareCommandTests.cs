@@ -373,6 +373,137 @@ public class RefDataCompareCommandTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_NoIncludeFields_ExcludesOwnerId()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var excluded = await RunAndCaptureExcludeFieldsAsync(config);
+
+        Assert.Contains("ownerid", excluded);
+        Assert.Contains("createdby", excluded);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_OwnerIdInIncludeFields_NotExcluded_OtherSystemFieldsStillExcluded()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "OwnerId" } }
+            }
+        };
+
+        var excluded = await RunAndCaptureExcludeFieldsAsync(config);
+
+        Assert.DoesNotContain("ownerid", excluded);
+        Assert.Contains("createdby", excluded);
+        Assert.Contains("owninguser", excluded);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_OwnerIdIncludedButInTableExcludeFields_StillExcluded()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig>
+            {
+                new()
+                {
+                    LogicalName = "rob_setting",
+                    IncludeFields = new List<string> { "rob_name", "ownerid" },
+                    ExcludeFields = new List<string> { "ownerid" }
+                }
+            }
+        };
+
+        var excluded = await RunAndCaptureExcludeFieldsAsync(config);
+
+        Assert.Contains("ownerid", excluded);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_OwnerIdIncludedButInGlobalExcludeFields_StillExcluded()
+    {
+        var config = new RefDataCompareConfig
+        {
+            GlobalExcludeFields = new List<string> { "ownerid" },
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "ownerid" } }
+            }
+        };
+
+        var excluded = await RunAndCaptureExcludeFieldsAsync(config);
+
+        Assert.Contains("ownerid", excluded);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_OwnerIdIncludedOnOneTable_OnlyThatTableOptsIn()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", IncludeFields = new List<string> { "rob_name", "ownerid" } },
+                new() { LogicalName = "rob_other" }
+            }
+        };
+
+        var captured = await RunAndCaptureExcludeFieldsByTableAsync(config);
+
+        Assert.DoesNotContain("ownerid", captured["rob_setting"]);
+        Assert.Contains("ownerid", captured["rob_other"]);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ExcludeSystemFieldsFalse_SystemFieldsNotInExcludeSet()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var excluded = await RunAndCaptureExcludeFieldsAsync(config);
+
+        Assert.DoesNotContain("ownerid", excluded);
+        Assert.DoesNotContain("createdby", excluded);
+    }
+
+    private async Task<HashSet<string>> RunAndCaptureExcludeFieldsAsync(RefDataCompareConfig config)
+    {
+        var captured = await RunAndCaptureExcludeFieldsByTableAsync(config);
+        return Assert.Single(captured).Value;
+    }
+
+    private async Task<Dictionary<string, HashSet<string>>> RunAndCaptureExcludeFieldsByTableAsync(RefDataCompareConfig config)
+    {
+        SetupConfigFile("config.json", config);
+
+        _mockSourceClient.Setup(c => c.RetrieveRecords(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns(new EntityCollection());
+        _mockTargetClient.Setup(c => c.RetrieveRecords(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns(new EntityCollection());
+
+        var captured = new Dictionary<string, HashSet<string>>();
+        _mockComparer.Setup(c => c.CompareRecords(
+                It.IsAny<string>(), It.IsAny<EntityCollection>(), It.IsAny<EntityCollection>(),
+                It.IsAny<HashSet<string>>(), It.IsAny<ISet<string>?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Callback<string, EntityCollection, EntityCollection, HashSet<string>, ISet<string>?, string?, string?>(
+                (table, _, _, exclude, _, _, _) => captured[table] = exclude)
+            .Returns(new TableComparisonResult());
+
+        await _command.ExecuteAsync("config.json", "report.xlsx");
+
+        return captured;
+    }
+
+    [Fact]
     public void CreateCliCommand_ReturnsValidCommand()
     {
         var command = RefDataCompareCommand.CreateCliCommand();

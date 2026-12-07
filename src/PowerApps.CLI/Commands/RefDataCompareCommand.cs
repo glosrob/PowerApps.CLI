@@ -62,8 +62,10 @@ public class RefDataCompareCommand
             var targetEnv = _targetClient.GetEnvironmentUrl();
             _logger.LogSuccess($"Connected to target: {targetEnv}");
 
-            // Build exclusion list
+            // Build exclusion lists. System fields are kept separate from user excludes so a
+            // table's includeFields can opt a system field back in, but never a user exclude.
             var excludeFields = BuildExcludeFieldSet(config);
+            var systemFields = BuildSystemFieldSet(config);
 
             // Compare each table
             var comparisonResult = new ComparisonResult
@@ -93,17 +95,25 @@ public class RefDataCompareCommand
 
                 _logger.LogInfoIfVerbose($"  Source: {sourceRecords.Entities.Count} record(s), Target: {targetRecords.Entities.Count} record(s)");
 
-                // Build table-specific exclusions
+                // Build table-specific include allowlist (null means compare all non-excluded fields)
+                HashSet<string>? tableIncludeFields = tableConfig.IncludeFields.Count > 0
+                    ? new HashSet<string>(tableConfig.IncludeFields, StringComparer.OrdinalIgnoreCase)
+                    : null;
+
+                // Build table-specific exclusions: user excludes always apply; system fields
+                // apply unless named explicitly in this table's includeFields
                 var tableExcludeFields = new HashSet<string>(excludeFields, StringComparer.OrdinalIgnoreCase);
                 foreach (var field in tableConfig.ExcludeFields)
                 {
                     tableExcludeFields.Add(field);
                 }
-
-                // Build table-specific include allowlist (null means compare all non-excluded fields)
-                HashSet<string>? tableIncludeFields = tableConfig.IncludeFields.Count > 0
-                    ? new HashSet<string>(tableConfig.IncludeFields, StringComparer.OrdinalIgnoreCase)
-                    : null;
+                foreach (var field in systemFields)
+                {
+                    if (tableIncludeFields == null || !tableIncludeFields.Contains(field))
+                    {
+                        tableExcludeFields.Add(field);
+                    }
+                }
 
                 // Compare records
                 var tableResult = _recordComparer.CompareRecords(
@@ -355,21 +365,29 @@ public class RefDataCompareCommand
         return config ?? throw new InvalidOperationException("Failed to parse configuration file");
     }
 
+    private static readonly string[] SystemFields =
+    {
+        "createdby", "createdon", "createdonbehalfby",
+        "modifiedby", "modifiedon", "modifiedonbehalfby",
+        "ownerid", "owninguser", "owningteam", "owningbusinessunit",
+        "versionnumber", "importsequencenumber", "overriddencreatedon"
+    };
+
+    private static HashSet<string> BuildSystemFieldSet(RefDataCompareConfig config)
+    {
+        var systemFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (config.ExcludeSystemFields)
+        {
+            systemFields.UnionWith(SystemFields);
+        }
+
+        return systemFields;
+    }
+
     private static HashSet<string> BuildExcludeFieldSet(RefDataCompareConfig config)
     {
         var excludeFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        // Add system fields if enabled
-        if (config.ExcludeSystemFields)
-        {
-            excludeFields.UnionWith(new[]
-            {
-                "createdby", "createdon", "createdonbehalfby",
-                "modifiedby", "modifiedon", "modifiedonbehalfby",
-                "ownerid", "owninguser", "owningteam", "owningbusinessunit",
-                "versionnumber", "importsequencenumber", "overriddencreatedon"
-            });
-        }
 
         // Add global excludes
         foreach (var field in config.GlobalExcludeFields)

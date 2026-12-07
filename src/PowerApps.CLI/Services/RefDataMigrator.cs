@@ -580,15 +580,30 @@ public class RefDataMigrator : IRefDataMigrator
         foreach (var attr in metadata.Attributes)
         {
             if (string.IsNullOrEmpty(attr.LogicalName))
+            {
                 continue;
-            if (SystemFields.Contains(attr.LogicalName))
+            }
+
+            var isIncluded = hasIncludeList && includeSet!.Contains(attr.LogicalName);
+
+            // A system field named explicitly in includeFields is opted back in (e.g. ownerid).
+            // Non-writable system fields still drop out via the IsValidForCreate/Update check below.
+            if (SystemFields.Contains(attr.LogicalName) && !isIncluded)
+            {
                 continue;
+            }
             if (StateFields.Contains(attr.LogicalName))
+            {
                 continue;
+            }
             if (excludeColumns.Contains(attr.LogicalName, StringComparer.OrdinalIgnoreCase))
+            {
                 continue;
-            if (hasIncludeList && !includeSet!.Contains(attr.LogicalName))
+            }
+            if (hasIncludeList && !isIncluded)
+            {
                 continue;
+            }
 
             var isWritable = (attr.IsValidForCreate == true) || (attr.IsValidForUpdate == true);
             if (isWritable)

@@ -264,7 +264,8 @@ powerapps-cli refdata-compare \
 
 **Behaviour**:
 - `includeFields` restricts comparison to only the specified fields (acts as an allowlist per table)
-- `excludeFields` removes specific fields from comparison
+- System fields (`ownerid`, `createdby`, `modifiedon`, ...) are ignored by default. Naming one in a table's `includeFields` opts it back in for that table, e.g. `"includeFields": ["rob_name", "ownerid"]` reports owner differences
+- `excludeFields` removes specific fields from comparison. `excludeFields` and `globalExcludeFields` always win over `includeFields`
 - Relationship details are resolved automatically via metadata lookup — only `relationshipName` is required
 - `displayName`, `entity1NameField`, `entity2NameField` are optional overrides for report display
 
@@ -364,8 +365,8 @@ powerapps-cli refdata-migrate \
 - In diff mode, columns that are empty in source but populated in target (including lookups) are cleared in target. `--force` doesn't read target records, so it doesn't clear them: it only writes the values present in source
 - Lookups are applied in a second pass to handle self-referential relationships
 - `manageState: true` syncs state and status reason (`statecode`/`statuscode`) in a final pass. That includes reactivating records that are inactive in target, and changing the status reason within the same state. State is set with a standard `Update`, not the deprecated `SetState` message
-- `includeFields` restricts migration to only the specified fields (system fields always excluded)
-- `excludeFields` removes specific fields from migration
+- `includeFields` restricts migration to only the specified fields. System fields are skipped by default, but naming one in `includeFields` opts it back in: `"includeFields": ["rob_name", "ownerid"]` sets the owner on new records and reassigns existing ones (in the lookup pass). System fields Dataverse doesn't let you write (`createdon`, `owninguser`, `owningbusinessunit`, ...) are still skipped. The owner must exist in the target; if it doesn't, the record fails and is listed in the report's Errors sheet
+- `excludeFields` removes specific fields from migration, and wins over `includeFields`
 - `createOnly: true` seeds a table: records missing from target are created, and records that already exist in target are never touched (no field, lookup, or state changes). Use it for settings/configuration records whose values differ per environment. Create-only tables always read the target, even with `--force`. Records are matched by GUID, so a record created by hand in the target (with a different GUID) is not recognised and will be duplicated
 - Relationship details are resolved automatically via metadata lookup — only `relationshipName` is required
 
@@ -408,7 +409,7 @@ powerapps-cli refdata-migrate \
 | `tables[].logicalName` | ✓ | ✓ |
 | `tables[].filter` | ✓ | ✓ |
 | `tables[].excludeFields` | ✓ | ✓ |
-| `tables[].includeFields` | ✓ (allowlist) | ✓ (allowlist) |
+| `tables[].includeFields` | ✓ (allowlist; can opt in system fields such as `ownerid`) | ✓ (allowlist; can opt in system fields such as `ownerid`) |
 | `tables[].manageState` | ignored | ✓ |
 | `tables[].primaryIdField` / `primaryNameField` / `displayName` | ✓ | ignored |
 | `relationships[].relationshipName` | ✓ (metadata lookup) | ✓ (metadata lookup) |

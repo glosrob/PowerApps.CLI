@@ -92,7 +92,7 @@ public class RecordComparer : IRecordComparer
         // Combine all attribute names from both entities
         var allAttributes = sourceEntity.Attributes.Keys
             .Union(targetEntity.Attributes.Keys)
-            .Where(attr => !ShouldExcludeField(attr, excludeFields, primaryIdField))
+            .Where(attr => !ShouldExcludeField(attr, excludeFields, includeFields, primaryIdField))
             .ToList();
 
         // Apply include allowlist if specified
@@ -249,16 +249,20 @@ public class RecordComparer : IRecordComparer
         return lookup;
     }
 
-    private bool ShouldExcludeField(string fieldName, HashSet<string> excludeFields, string? primaryIdField = null)
+    private static bool ShouldExcludeField(string fieldName, HashSet<string> excludeFields, ISet<string>? includeFields, string? primaryIdField = null)
     {
-        // Exclude if in custom exclude list
+        // Exclude if in custom exclude list - explicit excludes always win over includes
         if (excludeFields.Contains(fieldName))
         {
             return true;
         }
 
+        // A field named explicitly in the include allowlist opts back in, even if it is a
+        // default system field (e.g. ownerid)
+        var isExplicitlyIncluded = includeFields != null && includeFields.Contains(fieldName);
+
         // Exclude if it's a default system field
-        if (DefaultSystemFields.Contains(fieldName))
+        if (DefaultSystemFields.Contains(fieldName) && !isExplicitlyIncluded)
         {
             return true;
         }
@@ -271,7 +275,9 @@ public class RecordComparer : IRecordComparer
         }
 
         // Try to auto-detect primary ID if not specified
+        // (skipped for explicitly included fields - ownerid would otherwise look like a primary key)
         if (string.IsNullOrWhiteSpace(primaryIdField) &&
+            !isExplicitlyIncluded &&
             fieldName.EndsWith("id", StringComparison.OrdinalIgnoreCase) && 
             fieldName.Length > 2 && 
             !fieldName.Contains("_"))

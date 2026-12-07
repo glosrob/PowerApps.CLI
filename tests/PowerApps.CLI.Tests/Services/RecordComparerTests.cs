@@ -200,6 +200,91 @@ public class RecordComparerTests
     }
 
     [Fact]
+    public void CompareRecords_OwnerIdDiffers_NotIncluded_ReturnsNoDifference()
+    {
+        var (source, target) = CreateOwnerPair();
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>());
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdDiffers_IncludeListWithoutOwnerId_ReturnsNoDifference()
+    {
+        var (source, target) = CreateOwnerPair();
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("rob_settingid")]
+    public void CompareRecords_OwnerIdDiffers_Included_ReportsOwnerDifference(string? primaryIdField)
+    {
+        // Without a primaryIdField, the primary-key guess must not swallow an explicitly included ownerid
+        var (source, target) = CreateOwnerPair();
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include, primaryIdField: primaryIdField);
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdIncludedAndExcluded_ExcludeWins()
+    {
+        var (source, target) = CreateOwnerPair();
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "ownerid" };
+        var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, exclude, include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdIncluded_SameOwner_ReturnsNoDifference()
+    {
+        var id = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var source = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("team", ownerId) } }) } };
+        var target = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("team", ownerId) } }) } };
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_OtherSystemFieldIncluded_IsCompared_NotIncludedStillIgnored()
+    {
+        // Including one system field opts only that field back in
+        var id = Guid.NewGuid();
+        var source = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "owningbusinessunit", new EntityReference("businessunit", Guid.NewGuid()) },
+            { "modifiedon", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) }
+        }) } };
+        var target = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "owningbusinessunit", new EntityReference("businessunit", Guid.NewGuid()) },
+            { "modifiedon", new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc) }
+        }) } };
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "OwningBusinessUnit" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include, primaryIdField: "rob_settingid");
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("owningbusinessunit", fieldDifference.FieldName);
+    }
+
+    [Fact]
     public void CompareRecords_ExcludesCustomFields()
     {
         // Arrange
@@ -977,6 +1062,21 @@ public class RecordComparerTests
         }
 
         return entity;
+    }
+
+    private static (EntityCollection Source, EntityCollection Target) CreateOwnerPair()
+    {
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "ownerid", new EntityReference("team", Guid.NewGuid()) }
+        });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "ownerid", new EntityReference("systemuser", Guid.NewGuid()) }
+        });
+
+        return (new EntityCollection { Entities = { source } }, new EntityCollection { Entities = { target } });
     }
 
     private static Entity CreateAssociation(string intersectEntity, Guid entity1Id, Guid entity2Id, string entity1IdField, string entity2IdField)
