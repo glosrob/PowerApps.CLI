@@ -1,3 +1,4 @@
+using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Query;
@@ -22,6 +23,8 @@ public class RefDataMigrateTests : IAsyncLifetime
     private readonly DataverseFixture _fixture;
 
     private static Guid _lookupTargetId;
+    private static Guid _callerId;
+    private static Guid? _otherOwnerId;
 
     // xrt_integrationothertest has no workflows, business rules or plugin steps registered on it, so these
     // tests don't depend on the state the process-manage fixtures leave xrt_integrationtest's processes in.
@@ -45,11 +48,16 @@ public class RefDataMigrateTests : IAsyncLifetime
     private static readonly Guid CreateOnlyExistingId = new("7e57da7a-0119-4000-8000-000000000006");
     private static readonly Guid CreateOnlyNewId = new("7e57da7a-0119-4000-8000-000000000007");
     private static readonly Guid CreateOnlyForceId = new("7e57da7a-0119-4000-8000-000000000008");
+    private static readonly Guid OwnerExistingId = new("7e57da7a-0119-4000-8000-000000000009");
+    private static readonly Guid OwnerNewId = new("7e57da7a-0119-4000-8000-00000000000a");
+    private static readonly Guid OwnerRerunId = new("7e57da7a-0119-4000-8000-00000000000b");
+    private static readonly Guid OwnerNotIncludedId = new("7e57da7a-0119-4000-8000-00000000000c");
 
     private static readonly Guid[] AllTestIds =
     {
         ClearLookupId, DeactivateId, ReactivateId, NewInactiveId, RerunId,
-        CreateOnlyExistingId, CreateOnlyNewId, CreateOnlyForceId
+        CreateOnlyExistingId, CreateOnlyNewId, CreateOnlyForceId,
+        OwnerExistingId, OwnerNewId, OwnerRerunId, OwnerNotIncludedId
     };
 
     public RefDataMigrateTests(DataverseFixture fixture)
@@ -259,11 +267,88 @@ public class RefDataMigrateTests : IAsyncLifetime
     }
 
     // -------------------------------------------------------------------------
+    // #143 — ownerid opted back in via includeFields
+    // -------------------------------------------------------------------------
+
+    [SkippableFact]
+    public async Task Migrate_OwnerIncluded_ReassignsExistingTargetRecordAsync()
+    {
+        Skip.If(_fixture.ConfigurationError is not null, _fixture.ConfigurationError);
+        var otherOwnerId = RequireOtherOwner();
+
+        CreateTargetRecord(OwnerExistingId, "Owner-Existing");
+        Assert.Equal(_callerId, RetrieveTargetOwnerId(OwnerExistingId));
+        var source = new InMemorySourceClient()
+            .AddRecord(SourceRecord(OwnerExistingId, "Owner-Existing", owner: UserRef(otherOwnerId)));
+
+        var result = await MigrateAsync(source, manageState: false, includeOwner: true);
+
+        AssertNoErrors(result);
+        Assert.Equal(otherOwnerId, RetrieveTargetOwnerId(OwnerExistingId));
+    }
+
+    [SkippableFact]
+    public async Task Migrate_OwnerIncluded_NewRecordCreatedWithSourceOwnerAsync()
+    {
+        Skip.If(_fixture.ConfigurationError is not null, _fixture.ConfigurationError);
+        var otherOwnerId = RequireOtherOwner();
+
+        var source = new InMemorySourceClient()
+            .AddRecord(SourceRecord(OwnerNewId, "Owner-New", owner: UserRef(otherOwnerId)));
+
+        var result = await MigrateAsync(source, manageState: false, includeOwner: true);
+
+        AssertNoErrors(result);
+        Assert.Equal(1, result.UpsertedCount);
+        Assert.Equal(NamePrefix + "Owner-New", RetrieveTarget(OwnerNewId).GetAttributeValue<string>("xrt_name"));
+        Assert.Equal(otherOwnerId, RetrieveTargetOwnerId(OwnerNewId));
+    }
+
+    [SkippableFact]
+    public async Task Migrate_OwnerIncluded_SecondRunWithSameOwnerReportsUnchangedAsync()
+    {
+        Skip.If(_fixture.ConfigurationError is not null, _fixture.ConfigurationError);
+        var otherOwnerId = RequireOtherOwner();
+
+        CreateTargetRecord(OwnerRerunId, "Owner-Rerun");
+        var source = new InMemorySourceClient()
+            .AddRecord(SourceRecord(OwnerRerunId, "Owner-Rerun", owner: UserRef(otherOwnerId)));
+
+        var first = await MigrateAsync(source, manageState: false, includeOwner: true);
+        AssertNoErrors(first);
+        Assert.Equal(otherOwnerId, RetrieveTargetOwnerId(OwnerRerunId));
+
+        var second = await MigrateAsync(source, manageState: false, includeOwner: true);
+
+        AssertNoErrors(second);
+        Assert.Equal(1, second.SkippedCount);
+        Assert.Equal(0, second.UpsertedCount);
+        Assert.Equal(0, second.LookupsPatchedCount);
+        Assert.Equal(otherOwnerId, RetrieveTargetOwnerId(OwnerRerunId));
+    }
+
+    [SkippableFact]
+    public async Task Migrate_OwnerNotIncluded_LeavesTargetOwnerUnchangedAsync()
+    {
+        Skip.If(_fixture.ConfigurationError is not null, _fixture.ConfigurationError);
+        var otherOwnerId = RequireOtherOwner();
+
+        CreateTargetRecord(OwnerNotIncludedId, "Owner-NotIncluded");
+        var source = new InMemorySourceClient()
+            .AddRecord(SourceRecord(OwnerNotIncludedId, "Owner-NotIncluded", owner: UserRef(otherOwnerId)));
+
+        var result = await MigrateAsync(source, manageState: false);
+
+        AssertNoErrors(result);
+        Assert.Equal(_callerId, RetrieveTargetOwnerId(OwnerNotIncludedId));
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
     private async Task<TableMigrationResult> MigrateAsync(
-        InMemorySourceClient source, bool manageState, bool createOnly = false, bool force = false)
+        InMemorySourceClient source, bool manageState, bool createOnly = false, bool force = false, bool includeOwner = false)
     {
         // IncludeFields scopes the run to the columns these tests control. The hand-built source records
         // don't carry every column Dataverse defaults on create, and since #114 diff mode would clear any
@@ -277,7 +362,9 @@ public class RefDataMigrateTests : IAsyncLifetime
                     LogicalName = TestEntity,
                     ManageState = manageState,
                     CreateOnly = createOnly,
-                    IncludeFields = new List<string> { "xrt_name", LookupField }
+                    IncludeFields = includeOwner
+                        ? new List<string> { "xrt_name", LookupField, "ownerid" }
+                        : new List<string> { "xrt_name", LookupField }
                 }
             }
         };
@@ -287,13 +374,19 @@ public class RefDataMigrateTests : IAsyncLifetime
         return Assert.Single(summary.TableResults);
     }
 
-    private static Entity SourceRecord(Guid id, string name, int? state = null, int? status = null, EntityReference? lookup = null)
+    private static Entity SourceRecord(
+        Guid id, string name, int? state = null, int? status = null, EntityReference? lookup = null, EntityReference? owner = null)
     {
         var record = new Entity(TestEntity, id)
         {
             ["xrt_name"] = NamePrefix + name,
             [LookupField] = lookup
         };
+
+        if (owner is not null)
+        {
+            record["ownerid"] = owner;
+        }
 
         if (state.HasValue)
         {
@@ -343,6 +436,16 @@ public class RefDataMigrateTests : IAsyncLifetime
         return response.Entity;
     }
 
+    private Guid RetrieveTargetOwnerId(Guid id)
+    {
+        var response = (RetrieveResponse)_fixture.Client.Execute(new RetrieveRequest
+        {
+            Target = new EntityReference(TestEntity, id),
+            ColumnSet = new ColumnSet("ownerid")
+        });
+        return response.Entity.GetAttributeValue<EntityReference>("ownerid").Id;
+    }
+
     private void AssertTargetState(Guid id, int expectedState, int expectedStatus)
     {
         var target = RetrieveTarget(id);
@@ -357,6 +460,47 @@ public class RefDataMigrateTests : IAsyncLifetime
     }
 
     private static EntityReference LookupTargetRef() => new(LookupTargetEntity, _lookupTargetId);
+
+    private static EntityReference UserRef(Guid userId) => new("systemuser", userId);
+
+    /// <summary>
+    /// Returns a second owner for the ownerid tests, skipping the test if the environment has none.
+    /// Discovered at runtime so no user from any environment is hard-coded here.
+    /// </summary>
+    private Guid RequireOtherOwner()
+    {
+        if (_callerId == Guid.Empty)
+        {
+            _callerId = ((WhoAmIResponse)_fixture.Client.Execute(new WhoAmIRequest())).UserId;
+        }
+
+        if (_otherOwnerId is null)
+        {
+            // An enabled, interactive, non-application user with at least one security role can own
+            // a user-owned record. Ordered for a stable pick across runs.
+            var users = _fixture.Client.RetrieveRecordsByFetchXml($@"<fetch count='1'>
+  <entity name='systemuser'>
+    <attribute name='systemuserid' />
+    <order attribute='createdon' />
+    <filter>
+      <condition attribute='isdisabled' operator='eq' value='0' />
+      <condition attribute='accessmode' operator='eq' value='0' />
+      <condition attribute='applicationid' operator='null' />
+      <condition attribute='systemuserid' operator='ne' value='{_callerId}' />
+    </filter>
+    <link-entity name='systemuserroles' from='systemuserid' to='systemuserid' link-type='inner' />
+  </entity>
+</fetch>");
+
+            _otherOwnerId = users.Entities.Count > 0 ? users.Entities[0].Id : Guid.Empty;
+        }
+
+        Skip.If(_otherOwnerId == Guid.Empty,
+            "The ownerid tests need a second owner in the integration environment: an enabled, interactive " +
+            "(accessmode 0), non-application systemuser other than the integration app user, with at least one security role.");
+
+        return _otherOwnerId!.Value;
+    }
 
     private void DeleteTestRecords()
     {

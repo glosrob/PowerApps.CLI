@@ -175,6 +175,33 @@ public class RefDataMigrateCommandTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_ConfigWithExcludeSystemFieldsFalse_IsIgnoredAndMigrationRuns()
+    {
+        // refdata-migrate has no excludeSystemFields setting: a config shared with refdata-compare
+        // that sets it still loads, and the flag has no effect on what is migrated (#143)
+        const string json = """
+            {
+              "excludeSystemFields": false,
+              "tables": [ { "logicalName": "rob_setting", "includeFields": [ "rob_name", "ownerid" ] } ]
+            }
+            """;
+        _mockFileWriter.Setup(f => f.FileExists("config.json")).Returns(true);
+        _mockFileWriter.Setup(f => f.ReadTextAsync("config.json")).ReturnsAsync(json);
+
+        RefDataMigrateConfig? passed = null;
+        _mockMigrator.Setup(m => m.MigrateAsync(It.IsAny<RefDataMigrateConfig>(), false, false))
+            .Callback<RefDataMigrateConfig, bool, bool>((c, _, _) => passed = c)
+            .ReturnsAsync(new MigrationSummary());
+
+        var result = await _command.ExecuteAsync("config.json", "report.xlsx", false);
+
+        Assert.Equal(0, result);
+        var table = Assert.Single(passed!.Tables);
+        Assert.Equal("rob_setting", table.LogicalName);
+        Assert.Equal(new[] { "rob_name", "ownerid" }, table.IncludeFields);
+    }
+
+    [Fact]
     public void CreateCliCommand_ReturnsValidCommand()
     {
         var command = RefDataMigrateCommand.CreateCliCommand();

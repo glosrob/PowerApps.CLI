@@ -144,5 +144,8 @@ The assembly must be registered in the environment via the Plugin Registration T
 **Prerequisites:**
 - `xrt_parent`: a self-referencing lookup column on `xrt_integrationothertest`.
 - An `xrt_integrationothertest` record named `Data Patch Test` (shared with the `data-patch` tests), which is used as the lookup value.
+- For the `ownerid` tests (#143): a second user who can own records, in addition to the integration app user. It is found at runtime — the first enabled, interactive (`accessmode` 0), non-application `systemuser` other than the caller that has at least one security role. If there is none, those tests are skipped with a message saying so; no user is hard-coded.
+
+The `ownerid` tests check the opt-in via `includeFields`: an existing record is reassigned to the source owner, a new record is created with the source owner, a second run with the same owner is reported unchanged, and without `ownerid` in `includeFields` the target owner is left alone. `xrt_integrationothertest` is user-owned, so records the tests create are owned by the integration app user to begin with.
 
 Each test creates its own records with fixed IDs and an `RefDataMigrate-IT-` name prefix, and deletes them in teardown. Leftovers from an interrupted run are also deleted at the start of the next one.

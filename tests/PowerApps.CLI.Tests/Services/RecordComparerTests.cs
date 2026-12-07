@@ -163,7 +163,7 @@ public class RecordComparerTests
     #region Exclusion Tests
 
     [Fact]
-    public void CompareRecords_ExcludesSystemFields()
+    public void CompareRecords_SystemFieldsInExcludeSet_AreIgnored()
     {
         // Arrange
         var id = Guid.NewGuid();
@@ -189,14 +189,393 @@ public class RecordComparerTests
                 })
             }
         };
-        var excludeFields = new HashSet<string>();
+        var excludeFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "createdby", "modifiedon" };
 
         // Act
         var result = _comparer.CompareRecords("account", sourceRecords, targetRecords, excludeFields);
 
-        // Assert - System fields should be excluded, no differences should be found
+        // Assert - the caller excluded the system fields, so no differences should be found
         Assert.False(result.HasDifferences);
         Assert.Empty(result.Differences);
+    }
+
+    public static IEnumerable<object[]> DefaultSystemFieldNames()
+    {
+        return SystemFields.Default.Select(f => new object[] { f });
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public void CompareRecords_EveryDefaultSystemField_ComparedWhenNotInExcludeSet(string fieldName)
+    {
+        // The comparer applies no default system-field list of its own: hiding system fields is
+        // the caller's job (RefDataCompareCommand), so with an empty exclude set they are compared
+        var id = Guid.NewGuid();
+        var source = CreateSettingRecord(id, fieldName, "source-value", null);
+        var target = CreateSettingRecord(id, fieldName, "target-value", null);
+
+        // Act
+        var result = Compare(source, target);
+
+        // Assert
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(fieldName, fieldDifference.FieldName, ignoreCase: true);
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public void CompareRecords_EveryDefaultSystemField_IgnoredWhenInExcludeSet(string fieldName)
+    {
+        var id = Guid.NewGuid();
+        var source = CreateSettingRecord(id, fieldName, "source-value", null);
+        var target = CreateSettingRecord(id, fieldName, "target-value", null);
+
+        var result = _comparer.CompareRecords(
+            "rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(SystemFields.Default, StringComparer.OrdinalIgnoreCase),
+            primaryIdField: "rob_settingid");
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public void CompareRecords_EveryDefaultSystemField_ComparedWhenExplicitlyIncluded(string fieldName)
+    {
+        // Arrange
+        var id = Guid.NewGuid();
+        var source = CreateSettingRecord(id, fieldName, "source-value", null);
+        var target = CreateSettingRecord(id, fieldName, "target-value", null);
+
+        // Act
+        var result = _comparer.CompareRecords(
+            "rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(),
+            includeFields: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { fieldName },
+            primaryIdField: "rob_settingid");
+
+        // Assert
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(fieldName, fieldDifference.FieldName, ignoreCase: true);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdDiffers_NotExcluded_PrimaryIdFieldSet_ReportsOwnerDifference()
+    {
+        // ownerid is not special to the comparer: if the caller doesn't exclude it, it is compared
+        var (source, target) = CreateOwnerPair();
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), primaryIdField: "rob_settingid");
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdDiffers_NotIncluded_NoPrimaryIdField_ReportsOwnerDifference()
+    {
+        // Without primaryIdField only <tableName>id is treated as the primary key, so ownerid is
+        // compared like any other column (it used to be swallowed by a looser "ends in id" guess)
+        var (source, target) = CreateOwnerPair();
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>());
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+    }
+
+    [Theory]
+    [InlineData("account", "accountid")]
+    [InlineData("account", "AccountId")]
+    [InlineData("Account", "accountid")]
+    [InlineData("rob_setting", "rob_settingid")]
+    [InlineData("rob_setting", "ROB_SETTINGID")]
+    public void CompareRecords_NoPrimaryIdField_TableNameIdColumnExcluded(string tableName, string idColumn)
+    {
+        // The guessed primary key is exactly <tableName>id, case-insensitive. The values differ
+        // here only to prove the column is skipped.
+        var id = Guid.NewGuid();
+        var source = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { idColumn, Guid.NewGuid() } });
+        var target = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { idColumn, Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords(tableName,
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData("account", "ownerid")]
+    [InlineData("account", "parentaccountid")]
+    [InlineData("account", "transactioncurrencyid")]
+    [InlineData("account", "primarycontactid")]
+    [InlineData("account", "masterid")]
+    [InlineData("rob_setting", "settingid")]
+    [InlineData("rob_setting", "rob_parentsettingid")]
+    public void CompareRecords_NoPrimaryIdField_OtherIdLookupsCompared(string tableName, string lookupColumn)
+    {
+        // Lookups ending in "id" are not mistaken for the primary key: only <tableName>id is
+        var id = Guid.NewGuid();
+        var source = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { lookupColumn, new EntityReference("account", Guid.NewGuid()) } });
+        var target = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { lookupColumn, new EntityReference("account", Guid.NewGuid()) } });
+
+        var result = _comparer.CompareRecords(tableName,
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(lookupColumn, fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_PrimaryIdFieldSet_ConfiguredColumnExcludedInsteadOfGuess()
+    {
+        // An explicit primaryIdField wins over the <tableName>id guess: the configured column is
+        // skipped and the guess is not applied as well
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "rob_customkey", Guid.NewGuid() },
+            { "rob_settingid", Guid.NewGuid() }
+        });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "rob_customkey", Guid.NewGuid() },
+            { "rob_settingid", Guid.NewGuid() }
+        });
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: "rob_customkey");
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("rob_settingid", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdDiffers_InExcludeSet_ReturnsNoDifference()
+    {
+        var (source, target) = CreateOwnerPair();
+        var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, exclude, primaryIdField: "rob_settingid");
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdDiffers_IncludeListWithoutOwnerId_ReturnsNoDifference()
+    {
+        var (source, target) = CreateOwnerPair();
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("rob_settingid")]
+    public void CompareRecords_OwnerIdDiffers_Included_ReportsOwnerDifference(string? primaryIdField)
+    {
+        // With or without a primaryIdField, an included ownerid is compared
+        var (source, target) = CreateOwnerPair();
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include, primaryIdField: primaryIdField);
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdIncludedAndExcluded_ExcludeWins()
+    {
+        var (source, target) = CreateOwnerPair();
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "ownerid" };
+        var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, exclude, include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdIncluded_SameOwner_ReturnsNoDifference()
+    {
+        var id = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var source = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("team", ownerId) } }) } };
+        var target = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("team", ownerId) } }) } };
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_IncludeFieldsNamesPrimaryId_NoPrimaryIdField_NoSpuriousDifference()
+    {
+        // Naming the primary key in includeFields must not produce a difference
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", id } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", id } });
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "rob_settingid", "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_IncludeFieldsNamesGuessedPrimaryId_NoPrimaryIdField_StillExcluded()
+    {
+        // The <tableName>id guess wins over includeFields, as a configured primaryIdField does
+        // (the values differ here only to prove the field is skipped)
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "rob_settingid" };
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_IncludeFieldsNamesConfiguredPrimaryId_StillExcluded()
+    {
+        // An explicit primaryIdField wins over includeFields (the values differ here only to prove the field is skipped)
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "rob_settingid" };
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include, primaryIdField: "rob_settingid");
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_IncludedLookupEndingInId_NoPrimaryIdField_IsCompared()
+    {
+        // A lookup such as parentaccountid is not the account primary key, so it is compared
+        var id = Guid.NewGuid();
+        var source = CreateEntity("account", id, "Account", new Dictionary<string, object> { { "parentaccountid", new EntityReference("account", Guid.NewGuid()) } });
+        var target = CreateEntity("account", id, "Account", new Dictionary<string, object> { { "parentaccountid", new EntityReference("account", Guid.NewGuid()) } });
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "parentaccountid" };
+
+        var result = _comparer.CompareRecords("account",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include);
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("parentaccountid", fieldDifference.FieldName);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CompareRecords_OwnerIdIncluded_PresentOnOneSideOnly_ReportsDifference(bool ownerInSource)
+    {
+        var id = Guid.NewGuid();
+        var owner = new Dictionary<string, object> { { "ownerid", new EntityReference("team", Guid.NewGuid()) { Name = "Team A" } } };
+        var source = CreateEntity("rob_setting", id, "Setting", ownerInSource ? owner : null);
+        var target = CreateEntity("rob_setting", id, "Setting", ownerInSource ? null : owner);
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include);
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+        Assert.Equal(ownerInSource ? "Team A" : null, fieldDifference.SourceValue);
+        Assert.Equal(ownerInSource ? null : "Team A", fieldDifference.TargetValue);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdIncluded_DifferentOwnersWithSameName_ShowsOwnerIds()
+    {
+        // Two owners named alike (e.g. a team and user both called "Admin") must still be told apart
+        var id = Guid.NewGuid();
+        var sourceOwnerId = Guid.NewGuid();
+        var targetOwnerId = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("team", sourceOwnerId) { Name = "Admin" } } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("systemuser", targetOwnerId) { Name = "Admin" } } });
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include);
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Contains(sourceOwnerId.ToString(), fieldDifference.SourceValue);
+        Assert.Contains(targetOwnerId.ToString(), fieldDifference.TargetValue);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdIncluded_SameOwnerIdDifferentOwnerType_NoDifference()
+    {
+        // Lookups compare by ID only, so this documents that a team/systemuser switch with the same
+        // GUID is not reported (GUIDs are unique across tables in practice)
+        var id = Guid.NewGuid();
+        var ownerId = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("team", ownerId) } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "ownerid", new EntityReference("systemuser", ownerId) } });
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), include);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_OtherSystemFieldIncluded_IsCompared_NotIncludedStillIgnored()
+    {
+        // The include allowlist applies to system fields like any other column: only the named one is compared
+        var id = Guid.NewGuid();
+        var source = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "owningbusinessunit", new EntityReference("businessunit", Guid.NewGuid()) },
+            { "modifiedon", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) }
+        }) } };
+        var target = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "owningbusinessunit", new EntityReference("businessunit", Guid.NewGuid()) },
+            { "modifiedon", new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc) }
+        }) } };
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "name", "OwningBusinessUnit" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), include, primaryIdField: "rob_settingid");
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("owningbusinessunit", fieldDifference.FieldName);
     }
 
     [Fact]
@@ -948,6 +1327,160 @@ public class RecordComparerTests
 
     #endregion
 
+    #region Primary-ID guess and system-field edge cases (#143)
+
+    [Fact]
+    public void CompareRecords_ActivityTable_NoPrimaryIdField_ActivityIdMatchingRecordId_NoSpuriousDifference()
+    {
+        // Activity tables key on activityid, not <tableName>id (e.g. "emailid"). The guess no longer
+        // covers activityid, but records are paired by Id so activityid matches on both sides and
+        // no difference is reported.
+        var id = Guid.NewGuid();
+        var source = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", id } });
+        var target = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", id } });
+
+        var result = _comparer.CompareRecords("email",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("activityid", false)]
+    [InlineData("ActivityId", false)]
+    public void CompareRecords_ActivityTable_ActivityIdOnlyExcludedWhenConfigured(string? primaryIdField, bool expectDifference)
+    {
+        // Documents behaviour: without primaryIdField, activityid is an ordinary column on an
+        // activity table. The values differ here only to show whether it is compared.
+        var id = Guid.NewGuid();
+        var source = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", Guid.NewGuid() } });
+        var target = CreateEntity("email", id, "Mail", new Dictionary<string, object> { { "activityid", Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords("email",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: primaryIdField);
+
+        Assert.Equal(expectDifference, result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void CompareRecords_BlankPrimaryIdField_FallsBackToTableNameGuess(string primaryIdField)
+    {
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: primaryIdField);
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_PrimaryIdFieldDifferentCaseToColumn_StillExcluded()
+    {
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_customkey", Guid.NewGuid() } });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object> { { "rob_customkey", Guid.NewGuid() } });
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(), primaryIdField: "ROB_CustomKey");
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Theory]
+    [InlineData("rob_set", "rob_settingid")]          // table name is a prefix of another table's key
+    [InlineData("rob_setting", "rob_settingidentifier")] // starts with the guessed key
+    [InlineData("rob_setting", "rob_parent_rob_settingid")] // ends with the guessed key
+    [InlineData("rob_setting", "settingid")]          // key without the publisher prefix
+    public void CompareRecords_NoPrimaryIdField_NearMissColumnNames_AreCompared(string tableName, string column)
+    {
+        // The guess is an exact (case-insensitive) match on <tableName>id, not a prefix/suffix match
+        var id = Guid.NewGuid();
+        var source = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { column, "a" } });
+        var target = CreateEntity(tableName, id, "Record", new Dictionary<string, object> { { column, "b" } });
+
+        var result = _comparer.CompareRecords(tableName,
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>());
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(column, fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_EmptyExcludeSet_EverySystemFieldAndLookupCompared_OnlyPrimaryIdSkipped()
+    {
+        // With nothing excluded the comparer hides only the primary ID: every default system field
+        // that differs is reported, with no list of its own
+        var id = Guid.NewGuid();
+        var sourceAttrs = new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } };
+        var targetAttrs = new Dictionary<string, object> { { "rob_settingid", Guid.NewGuid() } };
+        foreach (var field in SystemFields.Default)
+        {
+            sourceAttrs[field] = "source";
+            targetAttrs[field] = "target";
+        }
+
+        var result = _comparer.CompareRecords("rob_setting",
+            new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", sourceAttrs) } },
+            new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", targetAttrs) } },
+            new HashSet<string>());
+
+        var reported = GetFieldDifferences(result).Select(f => f.FieldName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.True(reported.SetEquals(SystemFields.Default));
+    }
+
+    [Fact]
+    public void CompareRecords_DoesNotModifyCallerExcludeOrIncludeSets()
+    {
+        var (source, target) = CreateOwnerPair();
+        var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "createdon" };
+        var include = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        _comparer.CompareRecords("rob_setting", source, target, exclude, include);
+
+        Assert.Equal(new[] { "createdon" }, exclude);
+        Assert.Equal(new[] { "ownerid" }, include);
+    }
+
+    [Fact]
+    public void CompareAssociations_SystemFieldsDifferOnIntersectRecords_NoDifference()
+    {
+        // The N:N path only compares the key pair: system fields on the intersect records (which
+        // are not filtered by excludeSystemFields at all) never produce a difference
+        var id1 = Guid.NewGuid();
+        var id2 = Guid.NewGuid();
+        var sourceAssoc = CreateAssociation("rob_setting_contact", id1, id2, "rob_settingid", "contactid");
+        sourceAssoc["versionnumber"] = 1L;
+        sourceAssoc["createdon"] = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var targetAssoc = CreateAssociation("rob_setting_contact", id1, id2, "rob_settingid", "contactid");
+        targetAssoc["versionnumber"] = 2L;
+        targetAssoc["createdon"] = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var result = _comparer.CompareAssociations("rob_setting_contact",
+            new EntityCollection { Entities = { sourceAssoc } },
+            new EntityCollection { Entities = { targetAssoc } },
+            "rob_settingid", "contactid",
+            new Dictionary<Guid, string>(), new Dictionary<Guid, string>());
+
+        Assert.False(result.HasDifferences);
+    }
+
+    #endregion
+
     #region Helper Methods
 
     private TableComparisonResult Compare(Entity source, Entity target)
@@ -977,6 +1510,21 @@ public class RecordComparerTests
         }
 
         return entity;
+    }
+
+    private static (EntityCollection Source, EntityCollection Target) CreateOwnerPair()
+    {
+        var id = Guid.NewGuid();
+        var source = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "ownerid", new EntityReference("team", Guid.NewGuid()) }
+        });
+        var target = CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
+        {
+            { "ownerid", new EntityReference("systemuser", Guid.NewGuid()) }
+        });
+
+        return (new EntityCollection { Entities = { source } }, new EntityCollection { Entities = { target } });
     }
 
     private static Entity CreateAssociation(string intersectEntity, Guid entity1Id, Guid entity2Id, string entity1IdField, string entity2IdField)
