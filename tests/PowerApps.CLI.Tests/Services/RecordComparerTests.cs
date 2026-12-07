@@ -163,7 +163,7 @@ public class RecordComparerTests
     #region Exclusion Tests
 
     [Fact]
-    public void CompareRecords_ExcludesSystemFields()
+    public void CompareRecords_SystemFieldsInExcludeSet_AreIgnored()
     {
         // Arrange
         var id = Guid.NewGuid();
@@ -189,12 +189,12 @@ public class RecordComparerTests
                 })
             }
         };
-        var excludeFields = new HashSet<string>();
+        var excludeFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "createdby", "modifiedon" };
 
         // Act
         var result = _comparer.CompareRecords("account", sourceRecords, targetRecords, excludeFields);
 
-        // Assert - System fields should be excluded, no differences should be found
+        // Assert - the caller excluded the system fields, so no differences should be found
         Assert.False(result.HasDifferences);
         Assert.Empty(result.Differences);
     }
@@ -206,9 +206,10 @@ public class RecordComparerTests
 
     [Theory]
     [MemberData(nameof(DefaultSystemFieldNames))]
-    public void CompareRecords_EveryDefaultSystemField_IsIgnored(string fieldName)
+    public void CompareRecords_EveryDefaultSystemField_ComparedWhenNotInExcludeSet(string fieldName)
     {
-        // Arrange - the field differs between source and target, nothing else does
+        // The comparer applies no default system-field list of its own: hiding system fields is
+        // the caller's job (RefDataCompareCommand), so with an empty exclude set they are compared
         var id = Guid.NewGuid();
         var source = CreateSettingRecord(id, fieldName, "source-value", null);
         var target = CreateSettingRecord(id, fieldName, "target-value", null);
@@ -217,6 +218,25 @@ public class RecordComparerTests
         var result = Compare(source, target);
 
         // Assert
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal(fieldName, fieldDifference.FieldName, ignoreCase: true);
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public void CompareRecords_EveryDefaultSystemField_IgnoredWhenInExcludeSet(string fieldName)
+    {
+        var id = Guid.NewGuid();
+        var source = CreateSettingRecord(id, fieldName, "source-value", null);
+        var target = CreateSettingRecord(id, fieldName, "target-value", null);
+
+        var result = _comparer.CompareRecords(
+            "rob_setting",
+            new EntityCollection { Entities = { source } },
+            new EntityCollection { Entities = { target } },
+            new HashSet<string>(SystemFields.Default, StringComparer.OrdinalIgnoreCase),
+            primaryIdField: "rob_settingid");
+
         Assert.False(result.HasDifferences);
     }
 
@@ -244,11 +264,36 @@ public class RecordComparerTests
     }
 
     [Fact]
-    public void CompareRecords_OwnerIdDiffers_NotIncluded_ReturnsNoDifference()
+    public void CompareRecords_OwnerIdDiffers_NotExcluded_PrimaryIdFieldSet_ReportsOwnerDifference()
     {
+        // ownerid is not special to the comparer: if the caller doesn't exclude it, it is compared
+        var (source, target) = CreateOwnerPair();
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>(), primaryIdField: "rob_settingid");
+
+        var fieldDifference = Assert.Single(GetFieldDifferences(result));
+        Assert.Equal("ownerid", fieldDifference.FieldName);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdDiffers_NotIncluded_NoPrimaryIdField_HiddenByPrimaryKeyGuess()
+    {
+        // Without primaryIdField, a column ending in "id" with no underscore is guessed to be the
+        // primary key and skipped - ownerid matches that guess unless it is named in includeFields
         var (source, target) = CreateOwnerPair();
 
         var result = _comparer.CompareRecords("rob_setting", source, target, new HashSet<string>());
+
+        Assert.False(result.HasDifferences);
+    }
+
+    [Fact]
+    public void CompareRecords_OwnerIdDiffers_InExcludeSet_ReturnsNoDifference()
+    {
+        var (source, target) = CreateOwnerPair();
+        var exclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ownerid" };
+
+        var result = _comparer.CompareRecords("rob_setting", source, target, exclude, primaryIdField: "rob_settingid");
 
         Assert.False(result.HasDifferences);
     }
@@ -424,7 +469,7 @@ public class RecordComparerTests
     [Fact]
     public void CompareRecords_OtherSystemFieldIncluded_IsCompared_NotIncludedStillIgnored()
     {
-        // Including one system field opts only that field back in
+        // The include allowlist applies to system fields like any other column: only the named one is compared
         var id = Guid.NewGuid();
         var source = new EntityCollection { Entities = { CreateEntity("rob_setting", id, "Setting", new Dictionary<string, object>
         {

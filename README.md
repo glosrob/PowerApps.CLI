@@ -264,7 +264,8 @@ powerapps-cli refdata-compare \
 
 **Behaviour**:
 - `includeFields` restricts comparison to only the specified fields (acts as an allowlist per table)
-- System fields (`ownerid`, `createdby`, `modifiedon`, ...) are ignored by default. Naming one in a table's `includeFields` opts it back in for that table, e.g. `"includeFields": ["rob_name", "ownerid"]` reports owner differences
+- System fields (`ownerid`, `createdby`, `modifiedon`, ...) are ignored by default (`excludeSystemFields: true`). Naming one in a table's `includeFields` opts it back in for that table, e.g. `"includeFields": ["rob_name", "ownerid"]` reports owner differences
+- `excludeSystemFields: false` stops ignoring them for every table, so the report includes differences in `createdon`, `modifiedby`, `modifiedon` and the other system fields, which nearly always differ between environments. Without a `primaryIdField`, `ownerid` is still skipped because it looks like a primary key; set `primaryIdField` or name `ownerid` in `includeFields` to compare it
 - `excludeFields` removes specific fields from comparison. `excludeFields` and `globalExcludeFields` always win over `includeFields`
 - Relationship details are resolved automatically via metadata lookup — only `relationshipName` is required
 - `displayName`, `entity1NameField`, `entity2NameField` are optional overrides for report display

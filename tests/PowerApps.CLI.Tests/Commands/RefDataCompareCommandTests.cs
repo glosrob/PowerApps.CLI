@@ -543,9 +543,9 @@ public class RefDataCompareCommandTests
     [InlineData(false)]
     public async Task ExecuteAsync_RealComparer_OwnerIdIncluded_ReportsOwnerDifference(bool excludeSystemFields)
     {
-        // End to end through the real RecordComparer: the command's exclude set and the comparer's
-        // own default system fields must both let an included ownerid through, whatever
-        // excludeSystemFields says, and with no primaryIdField configured
+        // End to end through the real RecordComparer: the command's exclude set must let an included
+        // ownerid through, whatever excludeSystemFields says, and with no primaryIdField configured
+        // (the comparer's primary-key guess must not swallow it either)
         var config = new RefDataCompareConfig
         {
             ExcludeSystemFields = excludeSystemFields,
@@ -592,19 +592,156 @@ public class RefDataCompareCommandTests
         Assert.False(tableResult.HasDifferences);
     }
 
-    private async Task<TableComparisonResult> RunWithRealComparerAsync(RefDataCompareConfig config, bool ownerDiffers)
+    public static IEnumerable<object[]> DefaultSystemFieldNames()
+    {
+        return SystemFields.Default.Select(f => new object[] { f });
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public async Task ExecuteAsync_RealComparer_DefaultExcludeSystemFields_EveryDefaultSystemFieldIgnored(string fieldName)
+    {
+        // excludeSystemFields defaults to true: the command hides every default system field
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting", PrimaryIdField = "rob_settingid" } }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(config, fieldName, "source-value", "target-value");
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Theory]
+    [MemberData(nameof(DefaultSystemFieldNames))]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_EveryDefaultSystemFieldReported(string fieldName)
+    {
+        // With excludeSystemFields false nothing hides system fields: not the command, not the comparer
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting", PrimaryIdField = "rob_settingid" } }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(config, fieldName, "source-value", "target-value");
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal(fieldName, fieldDifference.FieldName, ignoreCase: true);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_ReportsCreatedOnAndOwnerDifferences()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting", PrimaryIdField = "rob_settingid" } }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldNames = difference.FieldDifferences.Select(f => f.FieldName).OrderBy(f => f).ToList();
+        Assert.Equal(new[] { "createdon", "ownerid" }, fieldNames);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_DefaultExcludeSystemFields_IgnoresCreatedOnAndOwnerDifferences()
+    {
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting", PrimaryIdField = "rob_settingid" } }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_ExplicitExcludeStillHidesSystemField()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            GlobalExcludeFields = new List<string> { "CreatedOn" },
+            Tables = new List<RefDataTableConfig>
+            {
+                new() { LogicalName = "rob_setting", PrimaryIdField = "rob_settingid", ExcludeFields = new List<string> { "ownerid" } }
+            }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_ExcludeSystemFieldsFalse_NoPrimaryIdField_OwnerIdStillHiddenByPrimaryKeyGuess()
+    {
+        // Documents a known limitation: without primaryIdField the comparer guesses that any column
+        // ending in "id" with no underscore is the primary key, which catches ownerid. createdon is
+        // still reported. Set primaryIdField, or name ownerid in includeFields, to compare the owner.
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var tableResult = await RunWithRealComparerCreatedOnAndOwnerDifferAsync(config);
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal("createdon", fieldDifference.FieldName);
+    }
+
+    private Task<TableComparisonResult> RunWithRealComparerAsync(RefDataCompareConfig config, string fieldName, object sourceValue, object targetValue)
+    {
+        var id = Guid.NewGuid();
+        var source = CreateSetting(id);
+        source[fieldName] = sourceValue;
+        var target = CreateSetting(id);
+        target[fieldName] = targetValue;
+
+        return RunWithRealComparerAsync(config, source, target);
+    }
+
+    private Task<TableComparisonResult> RunWithRealComparerCreatedOnAndOwnerDifferAsync(RefDataCompareConfig config)
+    {
+        var id = Guid.NewGuid();
+        var source = CreateSetting(id);
+        source["createdon"] = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        source["ownerid"] = new EntityReference("team", Guid.NewGuid());
+        var target = CreateSetting(id);
+        target["createdon"] = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+        target["ownerid"] = new EntityReference("systemuser", Guid.NewGuid());
+
+        return RunWithRealComparerAsync(config, source, target);
+    }
+
+    private static Entity CreateSetting(Guid id)
+    {
+        var entity = new Entity("rob_setting", id);
+        entity["rob_settingid"] = id;
+        entity["rob_name"] = "Setting";
+        return entity;
+    }
+
+    private Task<TableComparisonResult> RunWithRealComparerAsync(RefDataCompareConfig config, bool ownerDiffers)
+    {
+        var id = Guid.NewGuid();
+        var source = CreateSetting(id);
+        source["ownerid"] = new EntityReference("team", Guid.NewGuid());
+        var target = CreateSetting(id);
+        target["ownerid"] = ownerDiffers ? new EntityReference("systemuser", Guid.NewGuid()) : source["ownerid"];
+
+        return RunWithRealComparerAsync(config, source, target);
+    }
+
+    private async Task<TableComparisonResult> RunWithRealComparerAsync(RefDataCompareConfig config, Entity source, Entity target)
     {
         SetupConfigFile("config.json", config);
-
-        var id = Guid.NewGuid();
-        var source = new Entity("rob_setting", id);
-        source["rob_settingid"] = id;
-        source["rob_name"] = "Setting";
-        source["ownerid"] = new EntityReference("team", Guid.NewGuid());
-        var target = new Entity("rob_setting", id);
-        target["rob_settingid"] = id;
-        target["rob_name"] = "Setting";
-        target["ownerid"] = ownerDiffers ? new EntityReference("systemuser", Guid.NewGuid()) : source["ownerid"];
 
         _mockSourceClient.Setup(c => c.RetrieveRecords("rob_setting", It.IsAny<string?>()))
             .Returns(new EntityCollection { Entities = { source } });

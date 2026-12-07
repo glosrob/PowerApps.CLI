@@ -242,21 +242,15 @@ public class RecordComparer : IRecordComparer
 
     private static bool ShouldExcludeField(string fieldName, HashSet<string> excludeFields, ISet<string>? includeFields, string? primaryIdField = null)
     {
-        // Exclude if in custom exclude list - explicit excludes always win over includes
+        // Exclude if in the exclude set the caller supplied - explicit excludes always win over
+        // includes. The comparer applies no default system-field list of its own: the caller
+        // decides which system fields to hide (see RefDataCompareCommand).
         if (excludeFields.Contains(fieldName))
         {
             return true;
         }
 
-        // A field named explicitly in the include allowlist opts back in, even if it is a
-        // default system field (e.g. ownerid)
         var isExplicitlyIncluded = includeFields != null && includeFields.Contains(fieldName);
-
-        // Exclude if it's a default system field
-        if (SystemFields.Default.Contains(fieldName) && !isExplicitlyIncluded)
-        {
-            return true;
-        }
 
         // Exclude the primary ID attribute if specified
         if (!string.IsNullOrWhiteSpace(primaryIdField) && 
