@@ -695,6 +695,46 @@ public class RefDataCompareCommandTests
         Assert.Equal(new[] { "createdon", "ownerid" }, fieldNames);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_OrganizationOwnedTable_NoPrimaryIdField_OrganizationIdDiffers_NoDifference()
+    {
+        // Organization-owned tables carry organizationid, which differs in every environment.
+        // Only <tableName>id is guessed as the primary key, so the default system-field list
+        // must hide organizationid or every record would show as Modified.
+        var config = new RefDataCompareConfig
+        {
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(
+            config,
+            "organizationid",
+            new EntityReference("organization", Guid.NewGuid()),
+            new EntityReference("organization", Guid.NewGuid()));
+
+        Assert.False(tableResult.HasDifferences);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RealComparer_OrganizationOwnedTable_ExcludeSystemFieldsFalse_ReportsOrganizationId()
+    {
+        var config = new RefDataCompareConfig
+        {
+            ExcludeSystemFields = false,
+            Tables = new List<RefDataTableConfig> { new() { LogicalName = "rob_setting" } }
+        };
+
+        var tableResult = await RunWithRealComparerAsync(
+            config,
+            "organizationid",
+            new EntityReference("organization", Guid.NewGuid()),
+            new EntityReference("organization", Guid.NewGuid()));
+
+        var difference = Assert.Single(tableResult.Differences);
+        var fieldDifference = Assert.Single(difference.FieldDifferences);
+        Assert.Equal("organizationid", fieldDifference.FieldName);
+    }
+
     private Task<TableComparisonResult> RunWithRealComparerAsync(RefDataCompareConfig config, string fieldName, object sourceValue, object targetValue)
     {
         var id = Guid.NewGuid();
@@ -898,7 +938,7 @@ public class RefDataCompareCommandTests
         Assert.Equal(0, exitCode);
         Assert.True(snapshots["rob_second"].IsSupersetOf(SystemFields.Default));
         Assert.Contains("rob_global", snapshots["rob_second"]);
-        Assert.Equal(15, SystemFields.Default.Count);
+        Assert.Equal(16, SystemFields.Default.Count);
     }
 
     [Fact]

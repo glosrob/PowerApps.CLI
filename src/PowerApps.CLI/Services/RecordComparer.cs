@@ -76,7 +76,7 @@ public class RecordComparer : IRecordComparer
         return result;
     }
 
-    private List<FieldDifference> CompareFields(string tableName, Entity sourceEntity, Entity targetEntity, HashSet<string> excludeFields, ISet<string>? includeFields, string? primaryIdField = null)
+    private List<FieldDifference> CompareFields(string tableName, Entity sourceEntity, Entity targetEntity, HashSet<string> excludeFields, ISet<string>? includeFields, string? primaryIdField)
     {
         var differences = new List<FieldDifference>();
 
@@ -240,7 +240,7 @@ public class RecordComparer : IRecordComparer
         return lookup;
     }
 
-    private static bool ShouldExcludeField(string tableName, string fieldName, HashSet<string> excludeFields, string? primaryIdField = null)
+    private static bool ShouldExcludeField(string tableName, string fieldName, HashSet<string> excludeFields, string? primaryIdField)
     {
         // Exclude if in the exclude set the caller supplied - explicit excludes always win over
         // includes. The comparer applies no default system-field list of its own: the caller

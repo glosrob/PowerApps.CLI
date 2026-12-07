@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.CommandLine;
 using System.Text.Json;
 using PowerApps.CLI.Infrastructure;
@@ -365,16 +366,10 @@ public class RefDataCompareCommand
         return config ?? throw new InvalidOperationException("Failed to parse configuration file");
     }
 
-    private static HashSet<string> BuildSystemFieldSet(RefDataCompareConfig config)
+    private static IReadOnlySet<string> BuildSystemFieldSet(RefDataCompareConfig config)
     {
-        var systemFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        if (config.ExcludeSystemFields)
-        {
-            systemFields.UnionWith(SystemFields.Default);
-        }
-
-        return systemFields;
+        // Both sets are immutable, so sharing them is safe; per-table exclude sets are copied.
+        return config.ExcludeSystemFields ? SystemFields.Default : FrozenSet<string>.Empty;
     }
 
     private static HashSet<string> BuildExcludeFieldSet(RefDataCompareConfig config)

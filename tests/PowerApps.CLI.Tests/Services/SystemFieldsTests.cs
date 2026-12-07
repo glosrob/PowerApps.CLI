@@ -9,7 +9,7 @@ public class SystemFieldsTests
     {
         "createdby", "createdon", "createdonbehalfby",
         "modifiedby", "modifiedon", "modifiedonbehalfby",
-        "ownerid", "owninguser", "owningteam", "owningbusinessunit",
+        "ownerid", "owninguser", "owningteam", "owningbusinessunit", "organizationid",
         "versionnumber", "importsequencenumber", "overriddencreatedon",
         "timezoneruleversionnumber", "utcconversiontimezonecode"
     };
@@ -28,6 +28,7 @@ public class SystemFieldsTests
     [InlineData("OWNERID")]
     [InlineData("TimeZoneRuleVersionNumber")]
     [InlineData("UtcConversionTimeZoneCode")]
+    [InlineData("OrganizationId")]
     public void Default_IsCaseInsensitive(string fieldName)
     {
         Assert.Contains(fieldName, SystemFields.Default);

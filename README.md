@@ -264,7 +264,7 @@ powerapps-cli refdata-compare \
 
 **Behaviour**:
 - `includeFields` restricts comparison to only the specified fields (acts as an allowlist per table)
-- System fields (`ownerid`, `createdby`, `modifiedon`, ...) are ignored by default (`excludeSystemFields: true`). Naming one in a table's `includeFields` opts it back in for that table, e.g. `"includeFields": ["rob_name", "ownerid"]` reports owner differences
+- System fields (`ownerid`, `organizationid`, `createdby`, `modifiedon`, ...) are ignored by default (`excludeSystemFields: true`). Naming one in a table's `includeFields` opts it back in for that table, e.g. `"includeFields": ["rob_name", "ownerid"]` reports owner differences
 - `excludeSystemFields: false` stops ignoring them for every table, so the report includes differences in `ownerid`, `createdon`, `modifiedby`, `modifiedon` and the other system fields, which nearly always differ between environments
 - The primary key column is never compared. It is `primaryIdField` if set, otherwise the column named `<logicalName>id` (e.g. `rob_categoryid` for `rob_category`). Lookups ending in `id`, such as `ownerid` or `parentaccountid`, are compared like any other column
 - `excludeFields` removes specific fields from comparison. `excludeFields` and `globalExcludeFields` always win over `includeFields`
